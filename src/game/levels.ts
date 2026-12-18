@@ -1,289 +1,390 @@
-import { LevelDef } from './types';
+import { BLOCKS } from './blocks';
+import { BlockBlueprint, LevelDef } from './types';
+
+export function appendBlockToLevel(
+  target: LevelDef,
+  block: BlockBlueprint,
+  cursorX: number,
+  surfaceY: number,
+  blockIndex: number
+): { nextX: number; nextY: number } {
+  const originY = surfaceY - block.entryDeltaY;
+  const prefix = `b${blockIndex}_`;
+
+  block.platforms.forEach((p, idx) => {
+    target.platforms.push({
+      ...p,
+      id: `${prefix}p${idx}`,
+      x: cursorX + p.x,
+      y: originY + p.y,
+    });
+  });
+
+  block.shadows.forEach((s, idx) => {
+    target.shadows.push({
+      ...s,
+      id: `${prefix}s${idx}`,
+      x: cursorX + s.x,
+      y: originY + s.y,
+    });
+  });
+
+  block.undergroundZones.forEach((u, idx) => {
+    target.undergroundZones.push({
+      ...u,
+      id: `${prefix}u${idx}`,
+      x: cursorX + u.x,
+      y: originY + u.y,
+    });
+  });
+
+  block.props.forEach((pr, idx) => {
+    const px = cursorX + pr.x;
+    const py = originY + pr.y;
+    target.props.push({
+      ...pr,
+      id: `${prefix}pr${idx}`,
+      x: px,
+      y: py,
+      vx: 0,
+      vy: 0,
+      falling: false,
+      broken: false,
+      respawnTimer: 0,
+      originX: px,
+      originY: py,
+    });
+  });
+
+  block.guards.forEach((g, idx) => {
+    target.guards.push({
+      ...g,
+      id: `${prefix}g${idx}`,
+      x: cursorX + g.x,
+      y: originY + g.y,
+      patrolMinX: cursorX + g.patrolMinX,
+      patrolMaxX: cursorX + g.patrolMaxX,
+      w: 24,
+      h: 68,
+      state: 'PATROL',
+      stateTimer: 0,
+      investigateX: null,
+      alertMeter: 0,
+      walkPhase: Math.random() * Math.PI * 2,
+    });
+  });
+
+  block.spotlights.forEach((sp, idx) => {
+    target.spotlights.push({
+      ...sp,
+      id: `${prefix}sp${idx}`,
+      pivotX: cursorX + sp.pivotX,
+      pivotY: originY + sp.pivotY,
+      currentAngle: sp.baseAngle,
+    });
+  });
+
+  block.lasers.forEach((ls, idx) => {
+    target.lasers.push({
+      ...ls,
+      id: `${prefix}ls${idx}`,
+      x1: cursorX + ls.x1,
+      y1: originY + ls.y1,
+      x2: cursorX + ls.x2,
+      y2: originY + ls.y2,
+      active: true,
+    });
+  });
+
+  block.collectibles.forEach((col, idx) => {
+    target.collectibles.push({
+      id: `${prefix}c${idx}`,
+      x: cursorX + col.x,
+      y: originY + col.y,
+      collected: false,
+    });
+  });
+
+  block.hints.forEach((h) => {
+    target.hints.push({
+      x: cursorX + h.x,
+      y: originY + h.y,
+      text: h.text,
+    });
+  });
+
+  return {
+    nextX: cursorX + block.width,
+    nextY: originY + block.exitDeltaY,
+  };
+}
+
+function assembleCourse(
+  id: number,
+  name: string,
+  subtitle: string,
+  environment: LevelDef['environment'],
+  blockKeys: string[],
+  parTime: number
+): LevelDef {
+  // Compute vertical bounds dynamically so highest spotlight/pillar stays >= y=240
+  let simY = 0;
+  let minY = 0;
+  let maxY = 0;
+  for (const key of blockKeys) {
+    const b = BLOCKS[key];
+    simY += b.exitDeltaY - b.entryDeltaY;
+    minY = Math.min(minY, simY);
+    maxY = Math.max(maxY, simY);
+  }
+
+  const startY = Math.max(540, 420 - minY);
+  const startX = 40;
+
+  const level: LevelDef = {
+    id,
+    name,
+    subtitle,
+    environment,
+    parTime,
+    worldWidth: 1000,
+    worldHeight: Math.max(960, startY + maxY + 420),
+    spawn: { x: startX + 85, y: startY - 40 },
+    goal: { x: 0, y: 0, w: 64, h: 110 },
+    platforms: [],
+    shadows: [],
+    undergroundZones: [],
+    props: [],
+    guards: [],
+    spotlights: [],
+    lasers: [],
+    collectibles: [],
+    hints: [],
+  };
+
+  let cursorX = startX;
+  let cursorY = startY;
+  blockKeys.forEach((key, idx) => {
+    const block = BLOCKS[key];
+    const res = appendBlockToLevel(level, block, cursorX, cursorY, idx);
+    if (key === 'goal_extraction') {
+      level.goal = {
+        x: cursorX + 140,
+        y: cursorY - 110,
+        w: 64,
+        h: 110,
+      };
+    }
+    cursorX = res.nextX;
+    cursorY = res.nextY;
+  });
+
+  level.worldWidth = cursorX + 80;
+  return level;
+}
 
 export const LEVELS: LevelDef[] = [
-  {
-    id: 1,
-    name: 'Les Toits du Crépuscule',
-    subtitle: 'Apprenez le parkour souple, les ombres et la diversion féline',
-    parTime: 48,
-    worldWidth: 2700,
-    worldHeight: 920,
-    spawn: { x: 110, y: 540 },
-    goal: { x: 2470, y: 310, w: 64, h: 110 },
-    platforms: [
-      { id: 'r1', x: 40, y: 580, w: 460, h: 340, kind: 'roof', detail: 'antenna' },
-      { id: 'r2', x: 640, y: 540, w: 540, h: 380, kind: 'roof', detail: 'ac' },
-      { id: 'c1', x: 1020, y: 445, w: 55, h: 95, kind: 'chimney', climbable: true },
-      { id: 'r3', x: 1180, y: 410, w: 480, h: 510, kind: 'roof', detail: 'railing' },
-      { id: 'b1', x: 1230, y: 305, w: 220, h: 20, kind: 'beam' },
-      { id: 'r4', x: 1790, y: 510, w: 490, h: 410, kind: 'roof', detail: 'watertower' },
-      { id: 'c2', x: 2220, y: 415, w: 56, h: 95, kind: 'chimney', climbable: true },
-      { id: 'r5', x: 2360, y: 420, w: 300, h: 500, kind: 'roof', detail: 'skylight' },
+  assembleCourse(
+    1,
+    'Les Toits du Crépuscule',
+    'Apprenez le parkour souple, les ombres et la diversion féline',
+    'rooftop',
+    ['roof_intro', 'roof_chimney_step', 'roof_beam_ambush', 'goal_extraction'],
+    44
+  ),
+  assembleCourse(
+    2,
+    "La Tour de l'Horloge",
+    'Ascension verticale par griffes, projecteurs et leurres sonores',
+    'rooftop',
+    ['roof_intro', 'roof_clock_shaft', 'roof_beam_ambush', 'roof_chimney_step', 'goal_extraction'],
+    56
+  ),
+  assembleCourse(
+    3,
+    'Le Penthouse Interdit',
+    'Lasers, poutres hautes et patrouilles synchronisées',
+    'rooftop',
+    ['roof_intro', 'roof_dual_tier', 'roof_laser_prowl', 'roof_penthouse_fortress', 'goal_extraction'],
+    68
+  ),
+  assembleCourse(
+    4,
+    'Les Caves du Quartier',
+    'Descente en sous-sol et conduits étroits à hauteur de chat',
+    'mixed',
+    ['roof_intro', 'trans_descend_cellar', 'sub_crawl_conduit', 'trans_ascend_manhole', 'goal_extraction'],
+    58
+  ),
+  assembleCourse(
+    5,
+    'Le Réseau Souterrain',
+    'Infiltration complète dans les tunnels de service et sous-sols',
+    'underground',
+    [
+      'roof_intro',
+      'trans_descend_cellar',
+      'sub_sewer_guard',
+      'sub_crawl_conduit',
+      'trans_ascend_manhole',
+      'goal_extraction',
     ],
-    shadows: [
-      { id: 's1', x: 760, y: 460, w: 110, h: 80 },
-      { id: 's2', x: 1350, y: 330, w: 95, h: 80 },
-      { id: 's3', x: 1945, y: 430, w: 95, h: 80 },
+    72
+  ),
+  assembleCourse(
+    6,
+    'Les Jardins Suspendus',
+    'Course acrobatique sous projecteurs croisés et embuscades',
+    'rooftop',
+    ['roof_intro', 'roof_beam_ambush', 'roof_dual_tier', 'roof_spotlight_sprint', 'goal_extraction'],
+    66
+  ),
+  assembleCourse(
+    7,
+    'Les Conduits de Vapeur',
+    'Alternance entre toits éclairés et passages souterrains à lasers',
+    'mixed',
+    [
+      'roof_intro',
+      'roof_laser_prowl',
+      'trans_descend_cellar',
+      'sub_laser_pipes',
+      'trans_ascend_manhole',
+      'roof_chimney_step',
+      'goal_extraction',
     ],
-    props: [
-      { id: 'p1', x: 1410, y: 283, w: 22, h: 22, kind: 'pot' },
-      { id: 'p2', x: 1840, y: 488, w: 18, h: 22, kind: 'bottle' },
+    82
+  ),
+  assembleCourse(
+    8,
+    'Le Beffroi Nocturne',
+    'Double ascension de puits verticaux jusqu’aux hauts toits',
+    'rooftop',
+    [
+      'roof_intro',
+      'roof_clock_shaft',
+      'roof_spotlight_sprint',
+      'roof_clock_shaft',
+      'roof_penthouse_fortress',
+      'goal_extraction',
     ],
-    guards: [
-      {
-        id: 'g1',
-        x: 1480,
-        y: 342,
-        patrolMinX: 1215,
-        patrolMaxX: 1615,
-        speed: 82,
-        facing: -1,
-        visionRange: 210,
-        visionAngle: 0.34,
-      },
-      {
-        id: 'g2',
-        x: 2100,
-        y: 442,
-        patrolMinX: 1830,
-        patrolMaxX: 2175,
-        speed: 88,
-        facing: -1,
-        visionRange: 220,
-        visionAngle: 0.34,
-      },
+    92
+  ),
+  assembleCourse(
+    9,
+    'Les Catacombes Urbaines',
+    'Longue traversée souterraine sous haute surveillance',
+    'underground',
+    [
+      'roof_intro',
+      'trans_descend_cellar',
+      'sub_sewer_guard',
+      'sub_laser_pipes',
+      'sub_crawl_conduit',
+      'sub_sewer_guard',
+      'trans_ascend_manhole',
+      'goal_extraction',
     ],
-    spotlights: [
-      {
-        id: 'sp1',
-        pivotX: 900,
-        pivotY: 220,
-        length: 360,
-        halfAngle: 0.21,
-        baseAngle: Math.PI / 2,
-        sweepAmp: 0.42,
-        sweepSpeed: 1.05,
-        phase: 0,
-      },
+    102
+  ),
+  assembleCourse(
+    10,
+    'La Citadelle du Crépuscule',
+    'Épreuve finale mêlant toits fortifiés, lasers et sous-sols',
+    'mixed',
+    [
+      'roof_intro',
+      'roof_clock_shaft',
+      'roof_penthouse_fortress',
+      'trans_descend_cellar',
+      'sub_sewer_guard',
+      'sub_laser_pipes',
+      'trans_ascend_manhole',
+      'roof_dual_tier',
+      'roof_spotlight_sprint',
+      'goal_extraction',
     ],
-    hints: [
-      { x: 160, y: 515, text: 'A / D Courir · Espace Sauter' },
-      { x: 965, y: 405, text: 'Sautez sur la cheminée ou grimpez aux griffes' },
-      { x: 1390, y: 250, text: 'E pour pousser le pot sur le garde ou miauler' },
-      { x: 1875, y: 445, text: 'S / Shift pour amortir la chute sans bruit' },
-    ],
-  },
-  {
-    id: 2,
-    name: "La Tour de l'Horloge",
-    subtitle: 'Ascension verticale par griffes, projecteurs et leurres sonores',
-    parTime: 62,
-    worldWidth: 2850,
-    worldHeight: 1020,
-    spawn: { x: 110, y: 690 },
-    goal: { x: 2630, y: 250, w: 64, h: 110 },
-    platforms: [
-      { id: 'r1', x: 40, y: 740, w: 410, h: 280, kind: 'roof', detail: 'railing' },
-      { id: 'r2', x: 580, y: 700, w: 400, h: 320, kind: 'roof', detail: 'ac' },
-      { id: 'w_left', x: 890, y: 220, w: 56, h: 320, kind: 'pillar', climbable: true },
-      { id: 'r3', x: 1080, y: 390, w: 480, h: 630, kind: 'roof', climbable: true, detail: 'skylight' },
-      { id: 'b1', x: 1170, y: 290, w: 230, h: 20, kind: 'beam' },
-      { id: 'r4', x: 1690, y: 500, w: 540, h: 520, kind: 'roof', detail: 'watertower' },
-      { id: 'b2', x: 1860, y: 400, w: 190, h: 20, kind: 'beam' },
-      { id: 'w_final', x: 2340, y: 395, w: 54, h: 155, kind: 'chimney', climbable: true },
-      { id: 'r5', x: 2490, y: 360, w: 310, h: 660, kind: 'roof', detail: 'antenna' },
-    ],
-    shadows: [
-      { id: 's1', x: 650, y: 620, w: 100, h: 80 },
-      { id: 's2', x: 1310, y: 310, w: 95, h: 80 },
-      { id: 's3', x: 1905, y: 420, w: 95, h: 80 },
-    ],
-    props: [
-      { id: 'p1', x: 1365, y: 268, w: 22, h: 22, kind: 'pot' },
-      { id: 'p2', x: 2015, y: 378, w: 18, h: 22, kind: 'bottle' },
-    ],
-    guards: [
-      {
-        id: 'g1',
-        x: 810,
-        y: 632,
-        patrolMinX: 605,
-        patrolMaxX: 930,
-        speed: 85,
-        facing: -1,
-        visionRange: 200,
-        visionAngle: 0.34,
-      },
-      {
-        id: 'g2',
-        x: 1390,
-        y: 322,
-        patrolMinX: 1150,
-        patrolMaxX: 1515,
-        speed: 96,
-        facing: -1,
-        visionRange: 230,
-        visionAngle: 0.35,
-      },
-      {
-        id: 'g3',
-        x: 2060,
-        y: 432,
-        patrolMinX: 1730,
-        patrolMaxX: 2180,
-        speed: 104,
-        facing: -1,
-        visionRange: 240,
-        visionAngle: 0.36,
-      },
-    ],
-    spotlights: [
-      {
-        id: 'sp1',
-        pivotX: 740,
-        pivotY: 360,
-        length: 390,
-        halfAngle: 0.19,
-        baseAngle: Math.PI / 2,
-        sweepAmp: 0.48,
-        sweepSpeed: 1.25,
-        phase: 0.4,
-      },
-      {
-        id: 'sp2',
-        pivotX: 1960,
-        pivotY: 140,
-        length: 410,
-        halfAngle: 0.2,
-        baseAngle: Math.PI / 2,
-        sweepAmp: 0.52,
-        sweepSpeed: 1.15,
-        phase: 2.1,
-      },
-    ],
-    hints: [
-      { x: 985, y: 580, text: 'Enchaînez les bonds muraux entre les deux parois' },
-      { x: 1210, y: 250, text: 'V pour activer la Vision Nocturne' },
-    ],
-  },
-  {
-    id: 3,
-    name: 'Le Penthouse Interdit',
-    subtitle: 'Infiltration haute tension sous projecteurs croisés',
-    parTime: 76,
-    worldWidth: 3200,
-    worldHeight: 1040,
-    spawn: { x: 110, y: 650 },
-    goal: { x: 2980, y: 260, w: 68, h: 115 },
-    platforms: [
-      { id: 'r1', x: 40, y: 700, w: 380, h: 340, kind: 'roof', detail: 'antenna' },
-      { id: 'r2', x: 540, y: 640, w: 460, h: 400, kind: 'roof', detail: 'ac' },
-      { id: 'b1', x: 640, y: 535, w: 205, h: 20, kind: 'beam' },
-      { id: 'c1', x: 1070, y: 530, w: 56, h: 150, kind: 'chimney', climbable: true },
-      { id: 'r3_low', x: 1190, y: 620, w: 580, h: 420, kind: 'roof', detail: 'railing' },
-      { id: 'r3_high', x: 1220, y: 415, w: 300, h: 22, kind: 'beam' },
-      { id: 'b2', x: 1560, y: 515, w: 185, h: 20, kind: 'beam' },
-      { id: 'w1', x: 1860, y: 425, w: 56, h: 125, kind: 'chimney', climbable: true },
-      { id: 'r4', x: 1916, y: 510, w: 698, h: 530, kind: 'roof', detail: 'watertower' },
-      { id: 'c2', x: 2210, y: 410, w: 62, h: 100, kind: 'chimney', climbable: true },
-      { id: 'b3', x: 2140, y: 305, w: 220, h: 20, kind: 'beam' },
-      { id: 'w2', x: 2710, y: 410, w: 52, h: 135, kind: 'chimney', climbable: true },
-      { id: 'r5', x: 2850, y: 375, w: 310, h: 665, kind: 'roof', detail: 'skylight' },
-    ],
-    shadows: [
-      { id: 's1', x: 690, y: 560, w: 100, h: 80 },
-      { id: 's2', x: 1380, y: 540, w: 105, h: 80 },
-      { id: 's3', x: 2050, y: 430, w: 95, h: 80 },
-      { id: 's4', x: 2470, y: 430, w: 95, h: 80 },
-    ],
-    props: [
-      { id: 'p1', x: 810, y: 513, w: 22, h: 22, kind: 'pot' },
-      { id: 'p2', x: 1470, y: 393, w: 18, h: 22, kind: 'bottle' },
-      { id: 'p3', x: 2325, y: 283, w: 22, h: 22, kind: 'pot' },
-    ],
-    guards: [
-      {
-        id: 'g1',
-        x: 860,
-        y: 572,
-        patrolMinX: 575,
-        patrolMaxX: 955,
-        speed: 96,
-        facing: -1,
-        visionRange: 225,
-        visionAngle: 0.35,
-      },
-      {
-        id: 'g2',
-        x: 1580,
-        y: 552,
-        patrolMinX: 1230,
-        patrolMaxX: 1715,
-        speed: 108,
-        facing: -1,
-        visionRange: 245,
-        visionAngle: 0.36,
-      },
-      {
-        id: 'g3',
-        x: 2130,
-        y: 442,
-        patrolMinX: 1955,
-        patrolMaxX: 2165,
-        speed: 105,
-        facing: 1,
-        visionRange: 235,
-        visionAngle: 0.36,
-      },
-      {
-        id: 'g4',
-        x: 2510,
-        y: 442,
-        patrolMinX: 2295,
-        patrolMaxX: 2575,
-        speed: 112,
-        facing: -1,
-        visionRange: 245,
-        visionAngle: 0.36,
-      },
-    ],
-    spotlights: [
-      {
-        id: 'sp1',
-        pivotX: 1370,
-        pivotY: 165,
-        length: 490,
-        halfAngle: 0.19,
-        baseAngle: Math.PI / 2,
-        sweepAmp: 0.54,
-        sweepSpeed: 1.35,
-        phase: 0,
-      },
-      {
-        id: 'sp2',
-        pivotX: 2240,
-        pivotY: 120,
-        length: 440,
-        halfAngle: 0.19,
-        baseAngle: Math.PI / 2,
-        sweepAmp: 0.56,
-        sweepSpeed: 1.45,
-        phase: 1.7,
-      },
-      {
-        id: 'sp3',
-        pivotX: 2520,
-        pivotY: 140,
-        length: 420,
-        halfAngle: 0.18,
-        baseAngle: Math.PI / 2,
-        sweepAmp: 0.45,
-        sweepSpeed: 1.2,
-        phase: 3.1,
-      },
-    ],
-    hints: [
-      { x: 1120, y: 425, text: 'Passez par les poutres hautes ou restez dans les ombres' },
-    ],
-  },
+    125
+  ),
 ];
+
+export interface InfiniteStreamState {
+  cursorX: number;
+  surfaceY: number;
+  env: 'rooftop' | 'underground';
+  envStreak: number;
+  blockIndex: number;
+  lastKey: string;
+}
+
+export function createInfiniteLevel(): { level: LevelDef; stream: InfiniteStreamState } {
+  const startX = 40;
+  const startY = 580;
+
+  const level: LevelDef = {
+    id: 0,
+    name: 'Course Infinie',
+    subtitle: 'Blocs générés à l’infini · Toits et Souterrains',
+    environment: 'mixed',
+    parTime: 999,
+    worldWidth: 1000000,
+    worldHeight: 1120,
+    spawn: { x: startX + 85, y: startY - 40 },
+    goal: { x: -9999, y: -9999, w: 0, h: 0 },
+    platforms: [],
+    shadows: [],
+    undergroundZones: [],
+    props: [],
+    guards: [],
+    spotlights: [],
+    lasers: [],
+    collectibles: [],
+    hints: [],
+  };
+
+  const res = appendBlockToLevel(level, BLOCKS.roof_intro, startX, startY, 0);
+
+  return {
+    level,
+    stream: {
+      cursorX: res.nextX,
+      surfaceY: res.nextY,
+      env: 'rooftop',
+      envStreak: 1,
+      blockIndex: 1,
+      lastKey: 'roof_intro',
+    },
+  };
+}
+
+export function pickNextInfiniteBlock(stream: InfiniteStreamState): BlockBlueprint {
+  const maxDiff = stream.blockIndex < 3 ? 1 : stream.blockIndex < 7 ? 2 : 3;
+
+  // Transition between rooftop and underground every 3-5 blocks cleanly
+  if (stream.env === 'rooftop' && stream.envStreak >= 3 && stream.surfaceY <= 600 && Math.random() < 0.55) {
+    stream.env = 'underground';
+    stream.envStreak = 0;
+    return BLOCKS.trans_descend_cellar;
+  }
+
+  if (stream.env === 'underground' && stream.envStreak >= 2 && (stream.envStreak >= 4 || Math.random() < 0.45)) {
+    stream.env = 'rooftop';
+    stream.envStreak = 0;
+    return BLOCKS.trans_ascend_manhole;
+  }
+
+  const candidates = Object.values(BLOCKS).filter((b) => {
+    if (b.key === 'roof_intro' || b.key === 'goal_extraction') return false;
+    if (b.environment !== stream.env) return false;
+    if (b.difficulty > maxDiff) return false;
+    if (b.key === stream.lastKey) return false;
+    const projectedY = stream.surfaceY + (b.exitDeltaY - b.entryDeltaY);
+    return projectedY >= 340 && projectedY <= 780;
+  });
+
+  if (candidates.length === 0) {
+    return stream.env === 'underground' ? BLOCKS.sub_crawl_conduit : BLOCKS.roof_beam_ambush;
+  }
+
+  return candidates[Math.floor(Math.random() * candidates.length)];
+}

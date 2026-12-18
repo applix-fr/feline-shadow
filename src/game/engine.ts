@@ -1,15 +1,23 @@
 import { soundEngine } from './audio';
 import { CatRigState, createCatRig, resetCatRig, updateCatRig } from './catAnimation';
-import { LEVELS } from './levels';
+import {
+  appendBlockToLevel,
+  createInfiniteLevel,
+  InfiniteStreamState,
+  LEVELS,
+  pickNextInfiniteBlock,
+} from './levels';
 import { renderGameFrame } from './renderer';
 import {
   CatMotorState,
+  Collectible,
+  GameMode,
   GameScreenState,
   Guard,
   HudSnapshot,
+  LaserHazard,
   LevelDef,
   Particle,
-  Platform,
   PushableProp,
   SoundWave,
   Spotlight,
@@ -24,8 +32,15 @@ export interface EngineCallbacks {
     alertsTriggered: number;
     distractionsMade: number;
     softLandings: number;
+    collectiblesFound: number;
   }) => void;
-  onGameOver: (reason: string) => void;
+  onGameOver: (info: {
+    reason: string;
+    mode: GameMode;
+    distanceMeters: number;
+    blocksCleared: number;
+    collectiblesFound: number;
+  }) => void;
   onPauseRequested: () => void;
 }
 
@@ -56,6 +71,8 @@ export class GameEngine {
   private dpr = 1;
 
   private screenState: GameScreenState = 'TITLE_MENU';
+  private mode: GameMode = 'CAMPAIGN';
+  private infiniteStream: InfiniteStreamState | null = null;
   private level: LevelDef = LEVELS[0];
 
   // Cat physics & abilities
@@ -67,6 +84,7 @@ export class GameEngine {
   private grounded = false;
   private crouching = false;
   private inShadow = false;
+  private inUnderground = false;
   private motor: CatMotorState = 'IDLE';
   private onWallDir: -1 | 0 | 1 = 0;
   private wallJumpLock = 0;
@@ -90,11 +108,15 @@ export class GameEngine {
   private alertsTriggered = 0;
   private distractionsMade = 0;
   private softLandings = 0;
+  private collectiblesFound = 0;
+  private maxDistanceX = 0;
 
   private rig: CatRigState;
   private guards: Guard[] = [];
   private props: PushableProp[] = [];
   private spotlights: Spotlight[] = [];
+  private lasers: LaserHazard[] = [];
+  private collectibles: Collectible[] = [];
   private waves: SoundWave[] = [];
   private particles: Particle[] = [];
 
@@ -238,7 +260,20 @@ export class GameEngine {
 
   public startLevel(levelId: number) {
     soundEngine.unlock();
+    this.mode = 'CAMPAIGN';
+    this.infiniteStream = null;
     this.loadLevel(levelId, false);
+    this.screenState = 'PLAYING';
+    this.emitHud();
+  }
+
+  public startInfiniteMode() {
+    soundEngine.unlock();
+    this.mode = 'INFINITE';
+    const { level, stream } = createInfiniteLevel();
+    this.infiniteStream = stream;
+    this.applyLevelInstance(level, false);
+    this.streamInfiniteBlocks();
     this.screenState = 'PLAYING';
     this.emitHud();
   }
@@ -272,18 +307,37 @@ export class GameEngine {
 
   private loadLevel(levelId: number, titleMode: boolean) {
     const found = LEVELS.find((l) => l.id === levelId) ?? LEVELS[0];
-    this.level = found;
+    const cloned: LevelDef = {
+      ...found,
+      platforms: found.platforms.map((p) => ({ ...p })),
+      shadows: found.shadows.map((s) => ({ ...s })),
+      undergroundZones: found.undergroundZones.map((u) => ({ ...u })),
+      props: found.props.map((pr) => ({ ...pr })),
+      guards: found.guards.map((g) => ({ ...g })),
+      spotlights: found.spotlights.map((sp) => ({ ...sp })),
+      lasers: found.lasers.map((ls) => ({ ...ls })),
+      collectibles: found.collectibles.map((c) => ({ ...c })),
+      hints: found.hints.map((h) => ({ ...h })),
+    };
+    this.applyLevelInstance(cloned, titleMode);
+  }
 
-    this.catX = titleMode ? 1048 : found.spawn.x;
-    this.catY = titleMode ? 445 : found.spawn.y;
+  private applyLevelInstance(levelInstance: LevelDef, titleMode: boolean) {
+    this.level = levelInstance;
+
+    const titleChimney = levelInstance.platforms.find((p) => p.kind === 'chimney');
+    this.catX = titleMode && titleChimney ? titleChimney.x + titleChimney.w * 0.5 : levelInstance.spawn.x;
+    this.catY = titleMode && titleChimney ? titleChimney.y : levelInstance.spawn.y;
     this.lastSafeX = this.catX;
     this.lastSafeY = this.catY;
+    this.maxDistanceX = this.catX;
     this.catVx = 0;
     this.catVy = 0;
     this.catFacing = 1;
     this.grounded = true;
     this.crouching = false;
     this.inShadow = false;
+    this.inUnderground = false;
     this.motor = 'IDLE';
     this.onWallDir = 0;
     this.wallJumpLock = 0;
@@ -302,40 +356,58 @@ export class GameEngine {
     this.alertsTriggered = 0;
     this.distractionsMade = 0;
     this.softLandings = 0;
+    this.collectiblesFound = 0;
     this.hitstopTimer = 0;
     this.shakeTimer = 0;
     this.waves = [];
     for (const pt of this.particles) pt.active = false;
 
-    this.guards = found.guards.map((g) => ({
-      ...g,
-      w: 24,
-      h: 68,
-      state: 'PATROL',
-      stateTimer: 0,
-      investigateX: null,
-      alertMeter: 0,
-      walkPhase: Math.random() * Math.PI * 2,
-    }));
-
-    this.props = found.props.map((p) => ({
-      ...p,
-      vx: 0,
-      vy: 0,
-      falling: false,
-      broken: false,
-      respawnTimer: 0,
-      originX: p.x,
-      originY: p.y,
-    }));
-
-    this.spotlights = found.spotlights.map((s) => ({
-      ...s,
-      currentAngle: s.baseAngle,
-    }));
+    this.guards = this.level.guards;
+    this.props = this.level.props;
+    this.spotlights = this.level.spotlights;
+    this.lasers = this.level.lasers;
+    this.collectibles = this.level.collectibles;
 
     resetCatRig(this.rig, this.catX, this.catY);
     this.snapCamera();
+  }
+
+  private streamInfiniteBlocks() {
+    if (this.mode !== 'INFINITE' || !this.infiniteStream) return;
+    while (this.infiniteStream.cursorX < this.camX + this.viewW + 1050) {
+      const nextBlock = pickNextInfiniteBlock(this.infiniteStream);
+      const res = appendBlockToLevel(
+        this.level,
+        nextBlock,
+        this.infiniteStream.cursorX,
+        this.infiniteStream.surfaceY,
+        this.infiniteStream.blockIndex
+      );
+      this.infiniteStream.cursorX = res.nextX;
+      this.infiniteStream.surfaceY = res.nextY;
+      this.infiniteStream.blockIndex++;
+      this.infiniteStream.envStreak++;
+      this.infiniteStream.lastKey = nextBlock.key;
+    }
+
+    // Prune blocks far behind camera so performance remains flat forever
+    const cutoffX = this.camX - 1100;
+    if (cutoffX > 400) {
+      this.level.platforms = this.level.platforms.filter((p) => p.x + p.w > cutoffX);
+      this.level.shadows = this.level.shadows.filter((s) => s.x + s.w > cutoffX);
+      this.level.undergroundZones = this.level.undergroundZones.filter((u) => u.x + u.w > cutoffX);
+      this.level.props = this.level.props.filter((pr) => pr.originX > cutoffX);
+      this.level.guards = this.level.guards.filter((g) => g.patrolMaxX > cutoffX);
+      this.level.spotlights = this.level.spotlights.filter((sp) => sp.pivotX > cutoffX - 400);
+      this.level.lasers = this.level.lasers.filter((ls) => Math.max(ls.x1, ls.x2) > cutoffX);
+      this.level.collectibles = this.level.collectibles.filter((c) => !c.collected && c.x > cutoffX);
+      this.level.hints = this.level.hints.filter((h) => h.x > cutoffX);
+      this.guards = this.level.guards;
+      this.props = this.level.props;
+      this.spotlights = this.level.spotlights;
+      this.lasers = this.level.lasers;
+      this.collectibles = this.level.collectibles;
+    }
   }
 
   private snapCamera() {
@@ -532,14 +604,20 @@ export class GameEngine {
     if (this.invulnTimer > 0) this.invulnTimer = Math.max(0, this.invulnTimer - dt);
     if (this.hissTimer > 0) this.hissTimer = Math.max(0, this.hissTimer - dt);
 
-    // 1. Update Cat Physics
+    // 1. Update Cat Physics & Infinite Streaming
     this.updateCat(dt);
+    this.maxDistanceX = Math.max(this.maxDistanceX, this.catX);
+    if (this.mode === 'INFINITE') {
+      this.streamInfiniteBlocks();
+    }
 
-    // 2. Update Props (flowerpots/bottles)
+    // 2. Update Props (flowerpots/bottles) & Collectibles
     this.updateProps(dt);
+    this.updateCollectibles();
 
-    // 3. Update Spotlights & Guards
+    // 3. Update Spotlights, Lasers & Guards
     this.updateSpotlights(dt);
+    this.updateLasers();
     this.updateGuards(dt);
 
     // 4. Handle E key (Push nearby prop OR Meow lure)
@@ -549,9 +627,10 @@ export class GameEngine {
     }
     this.jumpJustPressed = false;
 
-    // 5. Check Extraction Goal
+    // 5. Check Extraction Goal (Campaign mode)
     const g = this.level.goal;
     if (
+      g.w > 0 &&
       this.catX > g.x - 10 &&
       this.catX < g.x + g.w + 10 &&
       this.catY > g.y &&
@@ -566,7 +645,8 @@ export class GameEngine {
         timeBonus +
         ghostBonus +
         this.distractionsMade * 120 +
-        this.softLandings * 50;
+        this.softLandings * 50 +
+        this.collectiblesFound * 150;
       this.callbacks.onLevelComplete({
         levelId: this.level.id,
         elapsed: this.elapsed,
@@ -574,6 +654,7 @@ export class GameEngine {
         alertsTriggered: this.alertsTriggered,
         distractionsMade: this.distractionsMade,
         softLandings: this.softLandings,
+        collectiblesFound: this.collectiblesFound,
       });
       return;
     }
@@ -619,11 +700,29 @@ export class GameEngine {
     }
   }
 
+  private canStandUp(): boolean {
+    const halfW = CAT_W * 0.5 - 2;
+    for (const p of this.level.platforms) {
+      if (p.kind === 'beam') continue;
+      if (this.catX + halfW > p.x && this.catX - halfW < p.x + p.w) {
+        if (p.y + p.h > this.catY - CAT_H_STAND && p.y < this.catY - CAT_H_CROUCH + 2) {
+          return false;
+        }
+      }
+    }
+    return true;
+  }
+
   private updateCat(dt: number) {
     const left = this.isHeldLeft();
     const right = this.isHeldRight();
     const moveDir = (right ? 1 : 0) - (left ? 1 : 0);
-    this.crouching = this.isHeldCrouch();
+    const wantsCrouch = this.isHeldCrouch();
+    if (!wantsCrouch && this.crouching && !this.canStandUp()) {
+      this.crouching = true;
+    } else {
+      this.crouching = wantsCrouch;
+    }
 
     if (this.wallJumpLock > 0) this.wallJumpLock = Math.max(0, this.wallJumpLock - dt);
     if (this.wallRegrabCooldown > 0) {
@@ -1217,10 +1316,20 @@ export class GameEngine {
     this.triggerShake(9, 0.28);
     soundEngine.playHit();
 
-    if (this.lives <= 0) {
+      if (this.lives <= 0) {
       this.screenState = 'GAME_OVER';
       this.emitHud();
-      this.callbacks.onGameOver(reason);
+      const distanceMeters = Math.max(0, Math.round((this.maxDistanceX - this.level.spawn.x) / 28));
+      const blocksCleared = this.infiniteStream
+        ? Math.max(0, Math.floor((this.maxDistanceX - 40) / 620))
+        : 0;
+      this.callbacks.onGameOver({
+        reason,
+        mode: this.mode,
+        distanceMeters,
+        blocksCleared,
+        collectiblesFound: this.collectiblesFound,
+      });
       return;
     }
 
@@ -1236,6 +1345,61 @@ export class GameEngine {
       this.catVx = -this.catFacing * 240;
     }
     this.emitHud();
+  }
+
+  private updateCollectibles() {
+    const catMidY = this.catY - (this.crouching ? 10 : 14);
+    for (const col of this.collectibles) {
+      if (col.collected) continue;
+      if (Math.hypot(col.x - this.catX, col.y - catMidY) < 24) {
+        col.collected = true;
+        this.collectiblesFound++;
+        this.nightVisionEnergy = Math.min(100, this.nightVisionEnergy + 25);
+        soundEngine.playCollectible();
+        for (let i = 0; i < 8; i++) {
+          this.spawnParticle(
+            col.x,
+            col.y,
+            (Math.random() - 0.5) * 140,
+            -40 - Math.random() * 90,
+            2.4,
+            0.38,
+            '#fbbf24',
+            180,
+            'spark'
+          );
+        }
+      }
+    }
+  }
+
+  private updateLasers() {
+    const catH = this.crouching ? CAT_H_CROUCH : CAT_H_STAND;
+    const catLeft = this.catX - CAT_W * 0.5 + 4;
+    const catRight = this.catX + CAT_W * 0.5 - 4;
+    const catTop = this.catY - catH + 2;
+    const catBottom = this.catY - 2;
+
+    for (const ls of this.lasers) {
+      if (ls.period > 0) {
+        const phasePos = ((this.time + ls.phase) % ls.period) / ls.period;
+        ls.active = phasePos < ls.duty;
+      } else {
+        ls.active = true;
+      }
+
+      if (!ls.active || this.invulnTimer > 0) continue;
+
+      const minX = Math.min(ls.x1, ls.x2);
+      const maxX = Math.max(ls.x1, ls.x2);
+      const minY = Math.min(ls.y1, ls.y2);
+      const maxY = Math.max(ls.y1, ls.y2);
+
+      if (catRight >= minX && catLeft <= maxX && catBottom >= minY && catTop <= maxY) {
+        this.damageCat('Touché par un laser de sécurité', false);
+        break;
+      }
+    }
   }
 
   private updateParticlesAndWaves(dt: number) {
@@ -1276,7 +1440,21 @@ export class GameEngine {
       contextHint = 'Espace : Bond mural';
     }
 
+    this.inUnderground = this.level.undergroundZones.some(
+      (u) =>
+        this.catX >= u.x &&
+        this.catX <= u.x + u.w &&
+        this.catY >= u.y &&
+        this.catY <= u.y + u.h + 24
+    );
+
+    const distanceMeters = Math.max(0, Math.round((this.maxDistanceX - this.level.spawn.x) / 28));
+    const blocksCleared = this.infiniteStream
+      ? Math.max(0, Math.floor((this.maxDistanceX - 40) / 620))
+      : 0;
+
     this.callbacks.onHudUpdate({
+      mode: this.mode,
       levelId: this.level.id,
       levelName: this.level.name,
       elapsed: this.elapsed,
@@ -1286,12 +1464,16 @@ export class GameEngine {
       nightVisionEnergy: Math.round(this.nightVisionEnergy),
       meowCooldown: this.meowCooldown,
       inShadow: this.inShadow,
+      inUnderground: this.inUnderground,
       crouching: this.crouching,
       alertsTriggered: this.alertsTriggered,
       distractionsMade: this.distractionsMade,
+      collectiblesFound: this.collectiblesFound,
       maxGuardAlert: maxAlert,
       contextHint,
       softLandings: this.softLandings,
+      distanceMeters,
+      blocksCleared,
     });
   }
 
@@ -1337,6 +1519,8 @@ export class GameEngine {
       guards: this.guards,
       props: this.props,
       spotlights: this.spotlights,
+      lasers: this.lasers,
+      collectibles: this.collectibles,
       waves: this.waves,
       particles: this.particles,
       isTitleScreen: this.screenState === 'TITLE_MENU',

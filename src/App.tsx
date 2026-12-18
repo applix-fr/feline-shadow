@@ -1,10 +1,15 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
-import { Eye, Pause, Play, RotateCcw, Volume2, VolumeX } from 'lucide-react';
+import { Eye, Infinity as InfinityIcon, Pause, Play, RotateCcw, Volume2, VolumeX } from 'lucide-react';
 import { soundEngine } from './game/audio';
 import { GameEngine } from './game/engine';
 import { LEVELS } from './game/levels';
-import { loadSaveData, persistSaveData, recordLevelCompletion } from './game/storage';
-import { GameScreenState, HudSnapshot, SaveData } from './game/types';
+import {
+  loadSaveData,
+  persistSaveData,
+  recordInfiniteRun,
+  recordLevelCompletion,
+} from './game/storage';
+import { GameMode, GameScreenState, HudSnapshot, SaveData } from './game/types';
 
 interface CompletionStats {
   levelId: number;
@@ -13,6 +18,15 @@ interface CompletionStats {
   alertsTriggered: number;
   distractionsMade: number;
   softLandings: number;
+  collectiblesFound: number;
+}
+
+interface GameOverInfo {
+  reason: string;
+  mode: GameMode;
+  distanceMeters: number;
+  blocksCleared: number;
+  collectiblesFound: number;
 }
 
 function formatTime(sec: number): string {
@@ -21,6 +35,12 @@ function formatTime(sec: number): string {
   const whole = Math.floor(rem);
   const tenths = Math.floor((rem - whole) * 10);
   return `${String(mins).padStart(2, '0')}:${String(whole).padStart(2, '0')}.${tenths}`;
+}
+
+function envLabel(env: 'rooftop' | 'underground' | 'mixed'): string {
+  if (env === 'underground') return 'Sous-sol';
+  if (env === 'mixed') return 'Toits & Caves';
+  return 'Toits';
 }
 
 export default function App() {
@@ -33,12 +53,20 @@ export default function App() {
     soundEngine.setMuted(loaded.muted);
     return loaded;
   });
+  const [menuTab, setMenuTab] = useState<GameMode>('CAMPAIGN');
   const [selectedLevelId, setSelectedLevelId] = useState<number>(1);
   const [screen, setScreen] = useState<GameScreenState>('TITLE_MENU');
   const [completion, setCompletion] = useState<CompletionStats | null>(null);
-  const [gameOverReason, setGameOverReason] = useState<string>('Repéré sur les toits');
+  const [gameOverInfo, setGameOverInfo] = useState<GameOverInfo>({
+    reason: 'Repéré sur les toits',
+    mode: 'CAMPAIGN',
+    distanceMeters: 0,
+    blocksCleared: 0,
+    collectiblesFound: 0,
+  });
 
   const [hud, setHud] = useState<HudSnapshot>({
+    mode: 'CAMPAIGN',
     levelId: 1,
     levelName: LEVELS[0].name,
     elapsed: 0,
@@ -48,12 +76,16 @@ export default function App() {
     nightVisionEnergy: 100,
     meowCooldown: 0,
     inShadow: false,
+    inUnderground: false,
     crouching: false,
     alertsTriggered: 0,
     distractionsMade: 0,
+    collectiblesFound: 0,
     maxGuardAlert: 0,
     contextHint: null,
     softLandings: 0,
+    distanceMeters: 0,
+    blocksCleared: 0,
   });
 
   const handlePauseToggle = useCallback(() => {
@@ -90,9 +122,14 @@ export default function App() {
           )
         );
       },
-      onGameOver: (reason) => {
-        setGameOverReason(reason);
+      onGameOver: (info) => {
+        setGameOverInfo(info);
         setScreen('GAME_OVER');
+        if (info.mode === 'INFINITE') {
+          setSaveData((prev) =>
+            recordInfiniteRun(prev, info.distanceMeters, info.blocksCleared)
+          );
+        }
       },
       onPauseRequested: handlePauseToggle,
     });
@@ -129,6 +166,12 @@ export default function App() {
     engineRef.current?.startLevel(levelId);
   }, []);
 
+  const startInfinite = useCallback(() => {
+    setCompletion(null);
+    setScreen('PLAYING');
+    engineRef.current?.startInfiniteMode();
+  }, []);
+
   const returnToTitle = useCallback(() => {
     setScreen('TITLE_MENU');
     engineRef.current?.setScreenState('TITLE_MENU');
@@ -149,12 +192,16 @@ export default function App() {
     const onKey = (e: KeyboardEvent) => {
       if (screen === 'TITLE_MENU' && (e.code === 'Enter' || e.code === 'Space')) {
         e.preventDefault();
-        startDistrict(selectedLevelId);
+        if (menuTab === 'INFINITE') {
+          startInfinite();
+        } else {
+          startDistrict(selectedLevelId);
+        }
       }
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [screen, selectedLevelId, startDistrict]);
+  }, [screen, menuTab, selectedLevelId, startDistrict, startInfinite]);
 
   const stealthStatus =
     hud.maxGuardAlert >= 0.75
@@ -163,7 +210,9 @@ export default function App() {
         ? { label: 'OMBRE', colorClass: 'text-emerald-400' }
         : hud.maxGuardAlert > 0.2
           ? { label: 'SUSPECT', colorClass: 'text-amber-400' }
-          : { label: 'FURTIF', colorClass: 'text-[#f4f1ea]' };
+          : hud.inUnderground
+            ? { label: 'SOUS-SOL', colorClass: 'text-amber-300' }
+            : { label: 'FURTIF', colorClass: 'text-[#f4f1ea]' };
 
   const currentLevel = LEVELS.find((l) => l.id === selectedLevelId) ?? LEVELS[0];
 
@@ -181,7 +230,7 @@ export default function App() {
 
       {/* TITLE SCREEN OVERLAY */}
       {screen === 'TITLE_MENU' && (
-        <div className="absolute inset-0 flex flex-col justify-between p-6 md:p-12 pointer-events-none">
+        <div className="absolute inset-0 flex flex-col justify-between p-6 md:p-10 pointer-events-none">
           {/* Top-right mute affordance */}
           <div className="flex justify-end pointer-events-auto">
             <button
@@ -194,110 +243,168 @@ export default function App() {
             </button>
           </div>
 
-          {/* Left Hero Lockup & District Selector over calm twilight sky */}
+          {/* Left Hero Lockup & District / Infinite Mode Selector */}
           <div className="my-auto max-w-xl pointer-events-auto">
-            {/* Bespoke SVG Title Lockup */}
             <svg
-              viewBox="0 0 460 112"
-              className="w-full max-w-[440px] mb-3"
+              viewBox="0 0 460 106"
+              className="w-full max-w-[420px] mb-2"
               role="img"
               aria-label="Ombre Féline"
             >
-              {/* Perched cat silhouette emblem integrated into title */}
               <path
-                d="M28 84 C20 84 14 78 16 68 C17 61 23 56 26 48 L22 33 L31 41 L39 40 L46 31 L48 45 C54 50 56 60 52 70 C58 73 66 70 72 62 C74 59 78 62 75 67 C68 78 56 84 44 84 Z"
+                d="M28 80 C20 80 14 74 16 64 C17 57 23 52 26 44 L22 29 L31 37 L39 36 L46 27 L48 41 C54 46 56 56 52 66 C58 69 66 66 72 58 C74 55 78 58 75 63 C68 74 56 80 44 80 Z"
                 fill="#09090d"
                 stroke="#f59e0b"
                 strokeWidth="1.5"
               />
-              <ellipse cx="34" cy="49" rx="2.6" ry="1.6" fill="#fbbf24" />
-              <ellipse cx="43" cy="49" rx="2.6" ry="1.6" fill="#fbbf24" />
+              <ellipse cx="34" cy="45" rx="2.6" ry="1.6" fill="#fbbf24" />
+              <ellipse cx="43" cy="45" rx="2.6" ry="1.6" fill="#fbbf24" />
               <text
                 x="92"
-                y="62"
+                y="58"
                 fill="#f4f1ea"
                 fontFamily="Barlow Condensed, sans-serif"
                 fontWeight="700"
-                fontSize="58"
+                fontSize="56"
                 letterSpacing="3"
               >
                 OMBRE FÉLINE
               </text>
-              <line x1="94" y1="76" x2="390" y2="76" stroke="#f59e0b" strokeOpacity="0.45" strokeWidth="1.5" />
+              <line x1="94" y1="71" x2="395" y2="71" stroke="#f59e0b" strokeOpacity="0.45" strokeWidth="1.5" />
               <text
                 x="94"
-                y="98"
+                y="92"
                 fill="#f59e0b"
                 fontFamily="DM Sans, sans-serif"
                 fontWeight="500"
                 fontSize="14"
-                letterSpacing="0.5"
+                letterSpacing="0.4"
               >
-                Parkour nocturne et furtivité sur les toits
+                Toits crépusculaires, souterrains et parkour infini
               </text>
             </svg>
 
-            {/* District Selector */}
-            <div className="mt-6 space-y-2">
-              {LEVELS.map((lvl) => {
-                const unlocked = lvl.id <= saveData.unlockedLevel;
-                const rec = saveData.records[lvl.id];
-                const isSelected = selectedLevelId === lvl.id;
-
-                return (
-                  <button
-                    key={lvl.id}
-                    type="button"
-                    disabled={!unlocked}
-                    onClick={() => setSelectedLevelId(lvl.id)}
-                    className={`w-full flex items-center justify-between gap-4 rounded-lg border px-4 py-3 text-left transition-all duration-150 ${
-                      !unlocked
-                        ? 'border-white/10 bg-[#0d0c14]/55 text-white/35 cursor-not-allowed'
-                        : isSelected
-                          ? 'border-amber-400 bg-[#120f1d]/90 text-[#f4f1ea]'
-                          : 'border-white/15 bg-[#0d0c14]/75 text-[#f4f1ea]/80 hover:border-amber-400/50 hover:text-[#f4f1ea]'
-                    }`}
-                  >
-                    <div className="min-w-0">
-                      <div className="flex items-center gap-2 text-sm font-semibold">
-                        <span className="font-mono-tabular text-amber-400">0{lvl.id}.</span>
-                        <span className="truncate">{lvl.name}</span>
-                      </div>
-                      <p className="text-xs text-[#f4f1ea]/65 truncate mt-0.5">{lvl.subtitle}</p>
-                    </div>
-                    <div className="shrink-0 text-right text-xs font-mono-tabular text-[#f4f1ea]/70">
-                      {!unlocked ? (
-                        <span>Verrouillé</span>
-                      ) : rec?.bestTime != null ? (
-                        <span>
-                          {formatTime(rec.bestTime)}
-                          {rec.ghost ? ' · Fantôme' : ''}
-                        </span>
-                      ) : (
-                        <span>Par {lvl.parTime}s</span>
-                      )}
-                    </div>
-                  </button>
-                );
-              })}
-            </div>
-
-            {/* Primary Start CTA */}
-            <div className="mt-6 flex items-center gap-4">
+            {/* Mode Switcher */}
+            <div className="mt-4 inline-flex items-center gap-1 rounded-lg border border-white/15 bg-[#0d0c14]/85 p-1">
               <button
                 type="button"
-                onClick={() => startDistrict(selectedLevelId)}
-                className="inline-flex items-center gap-2.5 rounded-lg bg-amber-500 px-6 py-3 text-base font-bold text-[#0a0a0e] transition-transform duration-150 hover:bg-amber-400 active:scale-[0.98] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-amber-300"
+                onClick={() => setMenuTab('CAMPAIGN')}
+                className={`rounded-md px-4 py-1.5 text-xs font-semibold transition-colors whitespace-nowrap shrink-0 ${
+                  menuTab === 'CAMPAIGN'
+                    ? 'bg-amber-500 text-[#0a0a0e]'
+                    : 'text-[#f4f1ea]/75 hover:text-[#f4f1ea]'
+                }`}
               >
-                <Play className="h-4 w-4 fill-current" />
-                <span>Commencer · {currentLevel.name}</span>
+                10 Parcours
+              </button>
+              <button
+                type="button"
+                onClick={() => setMenuTab('INFINITE')}
+                className={`inline-flex items-center gap-1.5 rounded-md px-4 py-1.5 text-xs font-semibold transition-colors whitespace-nowrap shrink-0 ${
+                  menuTab === 'INFINITE'
+                    ? 'bg-amber-500 text-[#0a0a0e]'
+                    : 'text-[#f4f1ea]/75 hover:text-[#f4f1ea]'
+                }`}
+              >
+                <InfinityIcon className="h-3.5 w-3.5" />
+                <span>Mode Infini</span>
               </button>
             </div>
+
+            {menuTab === 'CAMPAIGN' ? (
+              <>
+                {/* Scrollable 10-District Selector */}
+                <div className="mt-3 max-h-[268px] overflow-y-auto pr-1 space-y-1.5">
+                  {LEVELS.map((lvl) => {
+                    const unlocked = lvl.id <= saveData.unlockedLevel;
+                    const rec = saveData.records[lvl.id];
+                    const isSelected = selectedLevelId === lvl.id;
+
+                    return (
+                      <button
+                        key={lvl.id}
+                        type="button"
+                        disabled={!unlocked}
+                        onClick={() => setSelectedLevelId(lvl.id)}
+                        className={`w-full flex items-center justify-between gap-4 rounded-lg border px-3.5 py-2.5 text-left transition-all duration-150 ${
+                          !unlocked
+                            ? 'border-white/10 bg-[#0d0c14]/55 text-white/35 cursor-not-allowed'
+                            : isSelected
+                              ? 'border-amber-400 bg-[#120f1d]/90 text-[#f4f1ea]'
+                              : 'border-white/15 bg-[#0d0c14]/75 text-[#f4f1ea]/80 hover:border-amber-400/50 hover:text-[#f4f1ea]'
+                        }`}
+                      >
+                        <div className="min-w-0">
+                          <div className="flex items-center gap-2 text-sm font-semibold">
+                            <span className="font-mono-tabular text-amber-400">
+                              {String(lvl.id).padStart(2, '0')}.
+                            </span>
+                            <span className="truncate">{lvl.name}</span>
+                          </div>
+                          <p className="text-xs text-[#f4f1ea]/65 truncate mt-0.5">
+                            {envLabel(lvl.environment)} · {lvl.subtitle}
+                          </p>
+                        </div>
+                        <div className="shrink-0 text-right text-xs font-mono-tabular text-[#f4f1ea]/70">
+                          {!unlocked ? (
+                            <span>Verrouillé</span>
+                          ) : rec?.bestTime != null ? (
+                            <span>
+                              {formatTime(rec.bestTime)}
+                              {rec.ghost ? ' · Fantôme' : ''}
+                            </span>
+                          ) : (
+                            <span>Par {lvl.parTime}s</span>
+                          )}
+                        </div>
+                      </button>
+                    );
+                  })}
+                </div>
+
+                <div className="mt-5 flex items-center gap-4">
+                  <button
+                    type="button"
+                    onClick={() => startDistrict(selectedLevelId)}
+                    className="inline-flex items-center gap-2.5 rounded-lg bg-amber-500 px-6 py-3 text-base font-bold text-[#0a0a0e] transition-transform duration-150 hover:bg-amber-400 active:scale-[0.98] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-amber-300 whitespace-nowrap"
+                  >
+                    <Play className="h-4 w-4 fill-current" />
+                    <span>Commencer · {currentLevel.name}</span>
+                  </button>
+                </div>
+              </>
+            ) : (
+              <div className="mt-4 rounded-xl border border-amber-500/25 bg-[#0d0c14]/85 p-5">
+                <h2 className="font-display text-2xl font-bold tracking-wide text-[#f4f1ea]">
+                  Course Infinie · Toits &amp; Souterrains
+                </h2>
+                <p className="mt-1.5 text-sm text-[#f4f1ea]/75 leading-relaxed">
+                  Enchaînez des blocs générés sans fin alternant toits crépusculaires, conduits étroits en sous-sol, lasers et patrouilles à difficulté croissante.
+                </p>
+
+                <div className="mt-4 flex items-center gap-6 border-t border-white/10 pt-3 text-xs font-mono-tabular text-[#f4f1ea]/75">
+                  <span>Record distance : {saveData.bestInfiniteMeters} m</span>
+                  <span aria-hidden="true">·</span>
+                  <span>Blocs : {saveData.bestInfiniteBlocks}</span>
+                </div>
+
+                <div className="mt-5">
+                  <button
+                    type="button"
+                    onClick={startInfinite}
+                    className="inline-flex items-center gap-2.5 rounded-lg bg-amber-500 px-6 py-3 text-base font-bold text-[#0a0a0e] transition-transform duration-150 hover:bg-amber-400 active:scale-[0.98] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-amber-300"
+                  >
+                    <InfinityIcon className="h-4 w-4" />
+                    <span>Lancer la Course Infinie</span>
+                  </button>
+                </div>
+              </div>
+            )}
           </div>
 
           {/* Single Flat Control-Hint Line */}
           <div className="text-xs text-[#f4f1ea]/75 tracking-wide">
-            A / D Déplacer · Espace / W Sauter &amp; Bond mural · S / Shift Amortir &amp; Furtif · E Miauler / Pousser · V Vision nocturne · Échap Pause
+            A / D Déplacer · Espace / W Sauter &amp; Bond mural · S / Shift Conduits &amp; Amorti · E Miauler / Pousser · V Vision nocturne · Échap Pause
           </div>
         </div>
       )}
@@ -305,10 +412,9 @@ export default function App() {
       {/* ACTIVE PLAYING HUD (Low-occlusion, pointer-events-none wrapper) */}
       {screen === 'PLAYING' && (
         <div className="pointer-events-none absolute inset-0 flex flex-col justify-between p-4 md:p-6">
-          {/* Top Perimeter Clusters */}
           <div className="flex items-start justify-between gap-4">
             {/* Top-left Status Cluster */}
-            <div className="flex flex-wrap items-center gap-4 rounded-lg border border-amber-500/20 bg-[#0a0a0e]/80 px-4 py-2.5 text-sm">
+            <div className="flex flex-wrap items-center gap-3.5 rounded-lg border border-amber-500/20 bg-[#0a0a0e]/85 px-4 py-2.5 text-sm">
               {/* Feline Lives */}
               <div className="flex items-center gap-1.5" aria-label={`Vies : ${hud.lives} sur ${hud.maxLives}`}>
                 {Array.from({ length: hud.maxLives }).map((_, idx) => (
@@ -329,14 +435,20 @@ export default function App() {
 
               <span className="text-white/20" aria-hidden="true">/</span>
 
-              {/* Timer */}
-              <span className="font-mono-tabular text-sm font-medium text-[#f4f1ea]">
-                {formatTime(hud.elapsed)}
-              </span>
+              {/* Timer or Distance */}
+              {hud.mode === 'INFINITE' ? (
+                <span className="font-mono-tabular text-sm font-semibold text-amber-300">
+                  {hud.distanceMeters} m · {hud.blocksCleared} blocs
+                </span>
+              ) : (
+                <span className="font-mono-tabular text-sm font-medium text-[#f4f1ea]">
+                  {formatTime(hud.elapsed)}
+                </span>
+              )}
 
               <span className="text-white/20" aria-hidden="true">/</span>
 
-              {/* Stealth State (text + icon, never hue-only) */}
+              {/* Stealth State */}
               <div className={`flex items-center gap-1.5 text-xs font-semibold tracking-wide ${stealthStatus.colorClass}`}>
                 <Eye className="h-3.5 w-3.5" />
                 <span>{stealthStatus.label}</span>
@@ -361,7 +473,7 @@ export default function App() {
 
               <span className="text-white/20 hidden sm:inline" aria-hidden="true">/</span>
 
-              {/* Meow readiness */}
+              {/* Meow & Collectibles */}
               <span
                 className={`hidden sm:inline text-xs font-mono-tabular ${
                   hud.meowCooldown <= 0 ? 'text-amber-300' : 'text-white/40'
@@ -369,6 +481,15 @@ export default function App() {
               >
                 {hud.meowCooldown <= 0 ? 'Miaou [E] Prêt' : `Miaou ${hud.meowCooldown.toFixed(1)}s`}
               </span>
+
+              {hud.collectiblesFound > 0 && (
+                <>
+                  <span className="text-white/20 hidden md:inline" aria-hidden="true">/</span>
+                  <span className="hidden md:inline text-xs font-mono-tabular text-amber-300">
+                    Prises : {hud.collectiblesFound}
+                  </span>
+                </>
+              )}
             </div>
 
             {/* Top-right Action Buttons */}
@@ -380,7 +501,7 @@ export default function App() {
                 className={`flex h-10 items-center gap-1.5 rounded-lg border px-3 text-xs font-semibold transition-colors ${
                   hud.nightVision
                     ? 'border-emerald-400 bg-emerald-950/90 text-emerald-200'
-                    : 'border-amber-500/25 bg-[#0a0a0e]/80 text-[#f4f1ea] hover:border-amber-400'
+                    : 'border-amber-500/25 bg-[#0a0a0e]/85 text-[#f4f1ea] hover:border-amber-400'
                 }`}
               >
                 <Eye className="h-4 w-4" />
@@ -391,7 +512,7 @@ export default function App() {
                 type="button"
                 onClick={toggleMute}
                 aria-label={saveData.muted ? 'Activer le son' : 'Couper le son'}
-                className="flex h-10 w-10 items-center justify-center rounded-lg border border-amber-500/25 bg-[#0a0a0e]/80 text-[#f4f1ea] transition-colors hover:border-amber-400"
+                className="flex h-10 w-10 items-center justify-center rounded-lg border border-amber-500/25 bg-[#0a0a0e]/85 text-[#f4f1ea] transition-colors hover:border-amber-400"
               >
                 {saveData.muted ? <VolumeX className="h-4 w-4" /> : <Volume2 className="h-4 w-4" />}
               </button>
@@ -400,7 +521,7 @@ export default function App() {
                 type="button"
                 onClick={handlePauseToggle}
                 aria-label="Mettre en pause"
-                className="flex h-10 items-center gap-1.5 rounded-lg border border-amber-500/25 bg-[#0a0a0e]/80 px-3 text-xs font-semibold text-[#f4f1ea] transition-colors hover:border-amber-400"
+                className="flex h-10 items-center gap-1.5 rounded-lg border border-amber-500/25 bg-[#0a0a0e]/85 px-3 text-xs font-semibold text-[#f4f1ea] transition-colors hover:border-amber-400"
               >
                 <Pause className="h-4 w-4" />
                 <span>Pause</span>
@@ -410,7 +531,6 @@ export default function App() {
 
           {/* Bottom Context Prompt & Mobile Touch Controls */}
           <div className="flex items-end justify-between gap-4">
-            {/* Mobile Left D-Pad (shown on small screens) */}
             <div className="pointer-events-auto flex md:hidden items-center gap-2">
               <button
                 type="button"
@@ -441,7 +561,6 @@ export default function App() {
               </button>
             </div>
 
-            {/* Contextual World Action Hint */}
             <div className="mx-auto">
               {hud.contextHint && (
                 <div className="rounded-lg border border-amber-400/50 bg-[#0a0a0e]/85 px-4 py-1.5 text-xs font-semibold text-amber-300">
@@ -450,7 +569,6 @@ export default function App() {
               )}
             </div>
 
-            {/* Mobile Right Action Pads */}
             <div className="pointer-events-auto flex md:hidden items-center gap-2">
               <button
                 type="button"
@@ -481,7 +599,9 @@ export default function App() {
               Pause
             </h2>
             <p className="mt-1 text-sm text-[#f4f1ea]/65">
-              Quartier 0{hud.levelId} · {hud.levelName}
+              {hud.mode === 'INFINITE'
+                ? `Course Infinie · ${hud.distanceMeters} m`
+                : `Parcours ${String(hud.levelId).padStart(2, '0')} · ${hud.levelName}`}
             </p>
 
             <div className="mt-6 flex flex-col gap-2.5">
@@ -495,11 +615,13 @@ export default function App() {
               </button>
               <button
                 type="button"
-                onClick={() => startDistrict(hud.levelId)}
+                onClick={() =>
+                  hud.mode === 'INFINITE' ? startInfinite() : startDistrict(hud.levelId)
+                }
                 className="flex h-11 items-center justify-center gap-2 rounded-lg border border-white/15 bg-white/5 px-4 text-sm font-medium text-[#f4f1ea] hover:border-amber-400/50"
               >
                 <RotateCcw className="h-4 w-4" />
-                <span>Recommencer le quartier</span>
+                <span>Recommencer</span>
               </button>
               <button
                 type="button"
@@ -518,7 +640,7 @@ export default function App() {
         <div className="absolute inset-0 flex items-center justify-center bg-black/70 p-4">
           <div className="w-full max-w-md rounded-xl border border-amber-500/35 bg-[#0d0c14] p-7">
             <p className="text-xs font-semibold tracking-wide text-amber-400">
-              Quartier 0{completion.levelId} terminé
+              Parcours {String(completion.levelId).padStart(2, '0')} terminé
             </p>
             <h2 className="mt-1 font-display text-4xl font-bold tracking-wide text-[#f4f1ea]">
               {completion.alertsTriggered === 0 ? 'Ombre Parfaite' : 'Évasion Réussie'}
@@ -538,9 +660,9 @@ export default function App() {
                 </div>
               </div>
               <div>
-                <div className="text-xs text-[#f4f1ea]/60">Alertes déclenchées</div>
+                <div className="text-xs text-[#f4f1ea]/60">Alertes · Prises</div>
                 <div className="font-mono-tabular text-base font-semibold">
-                  {completion.alertsTriggered}
+                  {completion.alertsTriggered} · {completion.collectiblesFound}
                 </div>
               </div>
               <div>
@@ -559,16 +681,16 @@ export default function App() {
                   className="flex h-11 items-center justify-center gap-2 rounded-lg bg-amber-500 px-4 text-sm font-bold text-[#0a0a0e] hover:bg-amber-400"
                 >
                   <Play className="h-4 w-4 fill-current" />
-                  <span>Quartier suivant</span>
+                  <span>Parcours suivant</span>
                 </button>
               ) : (
                 <button
                   type="button"
-                  onClick={() => startDistrict(1)}
+                  onClick={startInfinite}
                   className="flex h-11 items-center justify-center gap-2 rounded-lg bg-amber-500 px-4 text-sm font-bold text-[#0a0a0e] hover:bg-amber-400"
                 >
-                  <RotateCcw className="h-4 w-4" />
-                  <span>Rejouer depuis le début</span>
+                  <InfinityIcon className="h-4 w-4" />
+                  <span>Essayer le Mode Infini</span>
                 </button>
               )}
               <button
@@ -595,16 +717,45 @@ export default function App() {
       {screen === 'GAME_OVER' && (
         <div className="absolute inset-0 flex items-center justify-center bg-black/70 p-4">
           <div className="w-full max-w-sm rounded-xl border border-red-500/35 bg-[#0d0c14] p-6">
-            <p className="text-xs font-semibold text-red-400">Fin de course</p>
+            <p className="text-xs font-semibold text-red-400">
+              {gameOverInfo.mode === 'INFINITE' ? 'Fin de la course infinie' : 'Fin de course'}
+            </p>
             <h2 className="mt-1 font-display text-4xl font-bold tracking-wide text-[#f4f1ea]">
               L&apos;ombre s&apos;est dissipée
             </h2>
-            <p className="mt-2 text-sm text-[#f4f1ea]/70">{gameOverReason}</p>
+            <p className="mt-2 text-sm text-[#f4f1ea]/70">{gameOverInfo.reason}</p>
+
+            {gameOverInfo.mode === 'INFINITE' && (
+              <div className="mt-4 grid grid-cols-3 gap-2 border-y border-white/10 py-3 text-center">
+                <div>
+                  <div className="text-[11px] text-[#f4f1ea]/55">Distance</div>
+                  <div className="font-mono-tabular text-base font-bold text-amber-400">
+                    {gameOverInfo.distanceMeters} m
+                  </div>
+                </div>
+                <div>
+                  <div className="text-[11px] text-[#f4f1ea]/55">Blocs</div>
+                  <div className="font-mono-tabular text-base font-bold text-[#f4f1ea]">
+                    {gameOverInfo.blocksCleared}
+                  </div>
+                </div>
+                <div>
+                  <div className="text-[11px] text-[#f4f1ea]/55">Prises</div>
+                  <div className="font-mono-tabular text-base font-bold text-[#f4f1ea]">
+                    {gameOverInfo.collectiblesFound}
+                  </div>
+                </div>
+              </div>
+            )}
 
             <div className="mt-6 flex flex-col gap-2.5">
               <button
                 type="button"
-                onClick={() => startDistrict(hud.levelId)}
+                onClick={() =>
+                  gameOverInfo.mode === 'INFINITE'
+                    ? startInfinite()
+                    : startDistrict(hud.levelId)
+                }
                 className="flex h-11 items-center justify-center gap-2 rounded-lg bg-amber-500 px-4 text-sm font-bold text-[#0a0a0e] hover:bg-amber-400"
               >
                 <RotateCcw className="h-4 w-4" />

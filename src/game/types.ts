@@ -5,6 +5,8 @@ export type GameScreenState =
   | 'LEVEL_COMPLETE'
   | 'GAME_OVER';
 
+export type GameMode = 'CAMPAIGN' | 'INFINITE';
+
 export type CatMotorState =
   | 'IDLE'
   | 'PROWL'
@@ -24,10 +26,9 @@ export interface Platform {
   y: number;
   w: number;
   h: number;
-  kind: 'roof' | 'chimney' | 'ledge' | 'pillar' | 'beam';
+  kind: 'roof' | 'chimney' | 'ledge' | 'pillar' | 'beam' | 'ceiling' | 'wall';
   climbable?: boolean;
-  /** Decorative rooftop antenna or cornice */
-  detail?: 'antenna' | 'watertower' | 'ac' | 'railing' | 'skylight';
+  detail?: 'antenna' | 'watertower' | 'ac' | 'railing' | 'skylight' | 'pipe' | 'bulb';
 }
 
 export interface ShadowZone {
@@ -36,6 +37,33 @@ export interface ShadowZone {
   y: number;
   w: number;
   h: number;
+}
+
+export interface UndergroundZone {
+  id: string;
+  x: number;
+  y: number;
+  w: number;
+  h: number;
+}
+
+export interface LaserHazard {
+  id: string;
+  x1: number;
+  y1: number;
+  x2: number;
+  y2: number;
+  period: number; // 0 = always on, >0 = cycle seconds
+  duty: number; // 0..1 fraction active
+  phase: number;
+  active: boolean;
+}
+
+export interface Collectible {
+  id: string;
+  x: number;
+  y: number;
+  collected: boolean;
 }
 
 export interface PushableProp {
@@ -115,10 +143,35 @@ export interface Vec2 {
   y: number;
 }
 
+/**
+ * Modular reusable gameplay block!
+ * Local coordinates start at x = 0 and enter at y = entryY (usually 0 relative),
+ * exiting cleanly at (width, exitY).
+ */
+export interface BlockBlueprint {
+  key: string;
+  name: string;
+  environment: 'rooftop' | 'underground' | 'transition';
+  difficulty: 1 | 2 | 3;
+  width: number;
+  entryDeltaY: number; // surface offset at x=0 relative to block baseline Y
+  exitDeltaY: number; // surface offset at x=width relative to block baseline Y
+  platforms: Omit<Platform, 'id'>[];
+  shadows: Omit<ShadowZone, 'id'>[];
+  undergroundZones: Omit<UndergroundZone, 'id'>[];
+  props: Omit<PushableProp, 'id' | 'vx' | 'vy' | 'falling' | 'broken' | 'respawnTimer' | 'originX' | 'originY'>[];
+  guards: Omit<Guard, 'id' | 'w' | 'h' | 'state' | 'stateTimer' | 'investigateX' | 'alertMeter' | 'walkPhase'>[];
+  spotlights: Omit<Spotlight, 'id' | 'currentAngle'>[];
+  lasers: Omit<LaserHazard, 'id' | 'active'>[];
+  collectibles: Omit<Collectible, 'id' | 'collected'>[];
+  hints: { x: number; y: number; text: string }[];
+}
+
 export interface LevelDef {
   id: number;
   name: string;
   subtitle: string;
+  environment: 'rooftop' | 'underground' | 'mixed';
   parTime: number;
   worldWidth: number;
   worldHeight: number;
@@ -126,13 +179,17 @@ export interface LevelDef {
   goal: { x: number; y: number; w: number; h: number };
   platforms: Platform[];
   shadows: ShadowZone[];
-  props: Omit<PushableProp, 'vx' | 'vy' | 'falling' | 'broken' | 'respawnTimer' | 'originX' | 'originY'>[];
-  guards: Omit<Guard, 'w' | 'h' | 'state' | 'stateTimer' | 'investigateX' | 'alertMeter' | 'walkPhase'>[];
-  spotlights: Omit<Spotlight, 'currentAngle'>[];
+  undergroundZones: UndergroundZone[];
+  props: PushableProp[];
+  guards: Guard[];
+  spotlights: Spotlight[];
+  lasers: LaserHazard[];
+  collectibles: Collectible[];
   hints: { x: number; y: number; text: string }[];
 }
 
 export interface HudSnapshot {
+  mode: GameMode;
   levelId: number;
   levelName: string;
   elapsed: number;
@@ -142,12 +199,16 @@ export interface HudSnapshot {
   nightVisionEnergy: number; // 0..100
   meowCooldown: number; // 0..1
   inShadow: boolean;
+  inUnderground: boolean;
   crouching: boolean;
   alertsTriggered: number;
   distractionsMade: number;
+  collectiblesFound: number;
   maxGuardAlert: number; // 0..1
   contextHint: string | null;
   softLandings: number;
+  distanceMeters: number;
+  blocksCleared: number;
 }
 
 export interface LevelRecord {
@@ -159,5 +220,7 @@ export interface LevelRecord {
 export interface SaveData {
   unlockedLevel: number;
   records: Record<number, LevelRecord>;
+  bestInfiniteMeters: number;
+  bestInfiniteBlocks: number;
   muted: boolean;
 }

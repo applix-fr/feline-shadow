@@ -1,7 +1,9 @@
 import { CatRigState, drawCatVector } from './catAnimation';
 import {
   CatMotorState,
+  Collectible,
   Guard,
+  LaserHazard,
   LevelDef,
   Particle,
   Platform,
@@ -34,6 +36,8 @@ export interface RenderState {
   guards: Guard[];
   props: PushableProp[];
   spotlights: Spotlight[];
+  lasers: LaserHazard[];
+  collectibles: Collectible[];
   waves: SoundWave[];
   particles: Particle[];
   isTitleScreen: boolean;
@@ -215,6 +219,31 @@ export function renderGameFrame(
 
   const { level } = state;
 
+  // Subterranean / Underground Cellar Backdrop Zones
+  for (const uz of level.undergroundZones) {
+    ctx.save();
+    ctx.fillStyle = nv > 0.4 ? '#07171a' : '#120d1a';
+    ctx.fillRect(uz.x, uz.y, uz.w, uz.h + 12);
+
+    // Subtle subterranean masonry / pipe grid
+    ctx.strokeStyle =
+      nv > 0.4 ? 'rgba(52, 211, 153, 0.12)' : 'rgba(245, 158, 11, 0.07)';
+    ctx.lineWidth = 1;
+    for (let bx = uz.x + 24; bx < uz.x + uz.w; bx += 56) {
+      ctx.beginPath();
+      ctx.moveTo(bx, uz.y);
+      ctx.lineTo(bx, uz.y + uz.h);
+      ctx.stroke();
+    }
+    for (let by = uz.y + 32; by < uz.y + uz.h; by += 36) {
+      ctx.beginPath();
+      ctx.moveTo(uz.x, by);
+      ctx.lineTo(uz.x + uz.w, by);
+      ctx.stroke();
+    }
+    ctx.restore();
+  }
+
   // Background Shadow Zones (architectural rooftop alcoves/vents where cat hides)
   for (const sh of level.shadows) {
     ctx.save();
@@ -319,8 +348,8 @@ export function renderGameFrame(
     ctx.restore();
   }
 
-  // Extraction Goal Beacon (glowing attic escape window / rooftop antenna portal)
-  {
+  // Extraction Goal Beacon (only when goal.w > 0, hidden in Infinite Mode)
+  if (level.goal.w > 0) {
     const g = level.goal;
     const pulse = 0.75 + 0.25 * Math.sin(state.time * 3.5);
     ctx.save();
@@ -418,6 +447,43 @@ export function renderGameFrame(
       // Support brackets
       ctx.fillRect(plat.x + 10, plat.y + plat.h, 8, 12);
       ctx.fillRect(plat.x + plat.w - 18, plat.y + plat.h, 8, 12);
+    } else if (plat.kind === 'ceiling') {
+      ctx.fillStyle = '#07060b';
+      ctx.fillRect(plat.x, plat.y, plat.w, plat.h);
+      if (plat.detail === 'bulb') {
+        for (let bx = plat.x + 110; bx < plat.x + plat.w - 80; bx += 220) {
+          const by = plat.y + plat.h;
+          ctx.strokeStyle = '#07060b';
+          ctx.lineWidth = 2;
+          ctx.beginPath();
+          ctx.moveTo(bx, by);
+          ctx.lineTo(bx, by + 16);
+          ctx.stroke();
+
+          const bulbGlow = ctx.createRadialGradient(bx, by + 18, 2, bx, by + 18, 75);
+          bulbGlow.addColorStop(
+            0,
+            nv > 0.4 ? 'rgba(110, 231, 183, 0.35)' : 'rgba(245, 158, 11, 0.32)'
+          );
+          bulbGlow.addColorStop(1, 'rgba(245, 158, 11, 0)');
+          ctx.fillStyle = bulbGlow;
+          ctx.beginPath();
+          ctx.arc(bx, by + 18, 75, 0, Math.PI * 2);
+          ctx.fill();
+
+          ctx.fillStyle = nv > 0.4 ? '#6ee7b7' : '#fbbf24';
+          ctx.beginPath();
+          ctx.arc(bx, by + 18, 3.5, 0, Math.PI * 2);
+          ctx.fill();
+        }
+      } else if (plat.detail === 'pipe') {
+        ctx.strokeStyle = 'rgba(245, 158, 11, 0.22)';
+        ctx.lineWidth = 2;
+        ctx.beginPath();
+        ctx.moveTo(plat.x, plat.y + plat.h - 4);
+        ctx.lineTo(plat.x + plat.w, plat.y + plat.h - 4);
+        ctx.stroke();
+      }
     }
 
     // Crisp Vector Twilight Rim Highlight along top edge
@@ -455,6 +521,65 @@ export function renderGameFrame(
       ctx.fillStyle = nv > 0.4 ? 'rgba(167, 243, 208, 0.85)' : 'rgba(244, 241, 234, 0.72)';
       ctx.fillText(h.text, h.x, h.y);
     }
+    ctx.restore();
+  }
+
+  // Security Lasers
+  for (const ls of state.lasers) {
+    ctx.save();
+    // Emitter nodes
+    ctx.fillStyle = '#18181b';
+    ctx.beginPath();
+    ctx.arc(ls.x1, ls.y1, 4.5, 0, Math.PI * 2);
+    ctx.arc(ls.x2, ls.y2, 4.5, 0, Math.PI * 2);
+    ctx.fill();
+
+    if (ls.active) {
+      ctx.strokeStyle = 'rgba(239, 68, 68, 0.35)';
+      ctx.lineWidth = 6;
+      ctx.beginPath();
+      ctx.moveTo(ls.x1, ls.y1);
+      ctx.lineTo(ls.x2, ls.y2);
+      ctx.stroke();
+
+      ctx.strokeStyle = '#ef4444';
+      ctx.lineWidth = 2;
+      ctx.beginPath();
+      ctx.moveTo(ls.x1, ls.y1);
+      ctx.lineTo(ls.x2, ls.y2);
+      ctx.stroke();
+    } else if (nv > 0.25 || ls.period > 0) {
+      // Subtle telegraph dotted guide when off
+      ctx.strokeStyle = nv > 0.25 ? 'rgba(248, 113, 113, 0.42)' : 'rgba(239, 68, 68, 0.16)';
+      ctx.setLineDash([4, 6]);
+      ctx.lineWidth = 1.2;
+      ctx.beginPath();
+      ctx.moveTo(ls.x1, ls.y1);
+      ctx.lineTo(ls.x2, ls.y2);
+      ctx.stroke();
+    }
+    ctx.restore();
+  }
+
+  // Collectible Nocturnal Fish Charms
+  for (const col of state.collectibles) {
+    if (col.collected) continue;
+    const bob = Math.sin(state.time * 3.5 + col.x * 0.02) * 3.5;
+    ctx.save();
+    ctx.translate(col.x, col.y + bob);
+    ctx.fillStyle = nv > 0.4 ? '#6ee7b7' : '#fbbf24';
+    ctx.shadowColor = nv > 0.4 ? '#34d399' : '#f59e0b';
+    ctx.shadowBlur = 10;
+    // Sleek vector fish charm silhouette
+    ctx.beginPath();
+    ctx.ellipse(0, 0, 7.5, 4.2, 0, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.beginPath();
+    ctx.moveTo(-6, 0);
+    ctx.lineTo(-12, -4.5);
+    ctx.lineTo(-12, 4.5);
+    ctx.closePath();
+    ctx.fill();
     ctx.restore();
   }
 
