@@ -1,32 +1,54 @@
 import React, { useEffect, useState } from 'react';
 import {
+  Gamepad2,
   Keyboard,
   RotateCcw,
   Sliders,
   Smartphone,
+  Vibrate,
   Volume2,
   VolumeX,
   X,
 } from 'lucide-react';
 import {
+  formatGamepadButton,
+  GAMEPAD_PRESET_CLASSIC,
+  GAMEPAD_PRESET_TRIGGERS,
+  gamepadBindingsMatch,
+  getActiveGamepad,
+  isButtonPressed,
+  resolveGamepadBrand,
+} from '../game/gamepad';
+import {
   PRESET_ARROWS,
   PRESET_AZERTY,
   PRESET_QWERTY,
 } from '../game/storage';
-import { ControlAction, GameSettings, KeyBinding, KeyBindings } from '../game/types';
+import {
+  ControlAction,
+  GamepadBindings,
+  GamepadBrand,
+  GamepadConnectionInfo,
+  GameSettings,
+  KeyBinding,
+  KeyBindings,
+} from '../game/types';
 
 interface SettingsModalProps {
   open: boolean;
   onClose: () => void;
   settings: GameSettings;
   muted: boolean;
+  gamepadInfo: GamepadConnectionInfo;
   onUpdateSettings: (updater: (prev: GameSettings) => GameSettings) => void;
   onToggleMute: () => void;
   onResetSettings: () => void;
   onRebindingChange: (active: boolean) => void;
+  onGamepadRebindingChange: (active: boolean) => void;
+  onTestRumble: () => void;
 }
 
-type SettingsTab = 'pc' | 'mobile' | 'options';
+type SettingsTab = 'pc' | 'gamepad' | 'mobile' | 'options';
 
 const ACTION_ROWS: { action: ControlAction; label: string; detail: string }[] = [
   { action: 'left', label: 'Aller à gauche', detail: 'Course et appui mural gauche' },
@@ -120,20 +142,26 @@ export function SettingsModal({
   onClose,
   settings,
   muted,
+  gamepadInfo,
   onUpdateSettings,
   onToggleMute,
   onResetSettings,
   onRebindingChange,
+  onGamepadRebindingChange,
+  onTestRumble,
 }: SettingsModalProps) {
   const [tab, setTab] = useState<SettingsTab>('pc');
   const [listeningAction, setListeningAction] = useState<ControlAction | null>(null);
+  const [listeningGamepadAction, setListeningGamepadAction] = useState<ControlAction | null>(null);
 
   useEffect(() => {
     if (!open) {
       setListeningAction(null);
+      setListeningGamepadAction(null);
       onRebindingChange(false);
+      onGamepadRebindingChange(false);
     }
-  }, [open, onRebindingChange]);
+  }, [open, onRebindingChange, onGamepadRebindingChange]);
 
   useEffect(() => {
     onRebindingChange(open && listeningAction !== null);
@@ -169,25 +197,90 @@ export function SettingsModal({
     };
   }, [open, listeningAction, onRebindingChange, onUpdateSettings]);
 
-  // Allow Escape to close Settings when not currently capturing a key
+  // Live gamepad button capture polling when remapping a controller button
+  useEffect(() => {
+    onGamepadRebindingChange(open && listeningGamepadAction !== null);
+    if (!open || !listeningGamepadAction) return;
+
+    const initialHeld = new Set<number>();
+    const initialPad = getActiveGamepad();
+    if (initialPad) {
+      for (let i = 0; i < initialPad.buttons.length; i++) {
+        if (isButtonPressed(initialPad, i)) {
+          initialHeld.add(i);
+        }
+      }
+    }
+
+    let raf = 0;
+    const pollCapture = () => {
+      const pad = getActiveGamepad();
+      if (pad) {
+        for (let i = 0; i < pad.buttons.length; i++) {
+          const pressed = isButtonPressed(pad, i);
+          if (!pressed && initialHeld.has(i)) {
+            initialHeld.delete(i);
+            continue;
+          }
+          if (pressed && !initialHeld.has(i)) {
+            onUpdateSettings((prev) => {
+              const updated: GamepadBindings = { ...prev.gamepad.bindings };
+              const previousForTarget = updated[listeningGamepadAction];
+              for (const action of Object.keys(updated) as ControlAction[]) {
+                if (action !== listeningGamepadAction && updated[action] === i) {
+                  updated[action] = previousForTarget;
+                }
+              }
+              updated[listeningGamepadAction] = i;
+              return {
+                ...prev,
+                gamepad: {
+                  ...prev.gamepad,
+                  bindings: updated,
+                },
+              };
+            });
+            setListeningGamepadAction(null);
+            return;
+          }
+        }
+      }
+      raf = requestAnimationFrame(pollCapture);
+    };
+
+    raf = requestAnimationFrame(pollCapture);
+    return () => {
+      cancelAnimationFrame(raf);
+      onGamepadRebindingChange(false);
+    };
+  }, [open, listeningGamepadAction, onGamepadRebindingChange, onUpdateSettings]);
+
+  // Allow Escape to close Settings when not currently capturing a key/button
   useEffect(() => {
     if (!open || listeningAction !== null) return;
     const onEsc = (e: KeyboardEvent) => {
       if (e.code === 'Escape') {
         e.preventDefault();
         e.stopPropagation();
-        onClose();
+        if (listeningGamepadAction !== null) {
+          setListeningGamepadAction(null);
+        } else {
+          onClose();
+        }
       }
     };
     window.addEventListener('keydown', onEsc, { capture: true });
     return () => window.removeEventListener('keydown', onEsc, { capture: true });
-  }, [open, listeningAction, onClose]);
+  }, [open, listeningAction, listeningGamepadAction, onClose]);
 
   if (!open) return null;
 
   const isAzerty = bindingsMatch(settings.keyBindings, PRESET_AZERTY);
   const isQwerty = bindingsMatch(settings.keyBindings, PRESET_QWERTY);
   const isArrows = bindingsMatch(settings.keyBindings, PRESET_ARROWS);
+  const resolvedBrand = resolveGamepadBrand(settings.gamepad, gamepadInfo.brand);
+  const isGpClassic = gamepadBindingsMatch(settings.gamepad.bindings, GAMEPAD_PRESET_CLASSIC);
+  const isGpTriggers = gamepadBindingsMatch(settings.gamepad.bindings, GAMEPAD_PRESET_TRIGGERS);
 
   return (
     <div
@@ -226,6 +319,7 @@ export function SettingsModal({
             type="button"
             onClick={() => {
               setListeningAction(null);
+              setListeningGamepadAction(null);
               setTab('pc');
             }}
             className={`inline-flex h-10 items-center gap-2 rounded-lg px-3.5 text-xs font-semibold whitespace-nowrap transition-colors ${
@@ -242,6 +336,32 @@ export function SettingsModal({
             type="button"
             onClick={() => {
               setListeningAction(null);
+              setListeningGamepadAction(null);
+              setTab('gamepad');
+            }}
+            className={`inline-flex h-10 items-center gap-2 rounded-lg px-3.5 text-xs font-semibold whitespace-nowrap transition-colors ${
+              tab === 'gamepad'
+                ? 'bg-amber-500 text-[#0a0a0e]'
+                : 'border border-white/10 bg-white/5 text-[#f4f1ea]/80 hover:text-[#f4f1ea]'
+            }`}
+          >
+            <Gamepad2 className="h-4 w-4" />
+            <span>Manette</span>
+            {gamepadInfo.connected && (
+              <span
+                className={`h-2 w-2 rounded-full ${
+                  tab === 'gamepad' ? 'bg-[#0a0a0e]' : 'bg-emerald-400'
+                }`}
+                aria-hidden="true"
+              />
+            )}
+          </button>
+
+          <button
+            type="button"
+            onClick={() => {
+              setListeningAction(null);
+              setListeningGamepadAction(null);
               setTab('mobile');
             }}
             className={`inline-flex h-10 items-center gap-2 rounded-lg px-3.5 text-xs font-semibold whitespace-nowrap transition-colors ${
@@ -258,6 +378,7 @@ export function SettingsModal({
             type="button"
             onClick={() => {
               setListeningAction(null);
+              setListeningGamepadAction(null);
               setTab('options');
             }}
             className={`inline-flex h-10 items-center gap-2 rounded-lg px-3.5 text-xs font-semibold whitespace-nowrap transition-colors ${
@@ -437,6 +558,337 @@ export function SettingsModal({
                 </div>
               </div>
             </>
+          )}
+
+          {tab === 'gamepad' && (
+            <div className="space-y-4">
+              {/* Connection Status Card */}
+              <div
+                className={`rounded-lg border px-4 py-3 ${
+                  gamepadInfo.connected
+                    ? 'border-emerald-500/40 bg-emerald-950/25'
+                    : 'border-white/10 bg-white/[0.03]'
+                }`}
+              >
+                <div className="flex items-center justify-between gap-3">
+                  <div className="flex items-center gap-2.5 min-w-0">
+                    <span
+                      className={`h-2.5 w-2.5 shrink-0 rounded-full ${
+                        gamepadInfo.connected ? 'bg-emerald-400' : 'bg-white/25'
+                      }`}
+                      aria-hidden="true"
+                    />
+                    <div className="min-w-0">
+                      <div className="text-sm font-semibold text-[#f4f1ea] truncate">
+                        {gamepadInfo.connected
+                          ? gamepadInfo.name
+                          : 'Aucune manette détectée'}
+                      </div>
+                      <div className="text-xs text-[#f4f1ea]/65">
+                        {gamepadInfo.connected
+                          ? `Connectée${gamepadInfo.supportsVibration ? ' · Vibrations disponibles' : ' · Sans vibration'}`
+                          : 'Connectez une manette Bluetooth ou USB (Xbox, PlayStation, Switch, mobile) puis appuyez sur un bouton.'}
+                      </div>
+                    </div>
+                  </div>
+                </div>
+              </div>
+
+              <div className="space-y-2.5">
+                <ToggleRow
+                  title="Activer la manette"
+                  description="Permet de jouer avec une manette sur PC, Android ou iOS"
+                  checked={settings.gamepad.enabled}
+                  onToggle={() =>
+                    onUpdateSettings((prev) => ({
+                      ...prev,
+                      gamepad: { ...prev.gamepad, enabled: !prev.gamepad.enabled },
+                    }))
+                  }
+                />
+                <ToggleRow
+                  title="Masquer les boutons tactiles avec une manette"
+                  description="Cache automatiquement le pavé tactile sur mobile quand la manette est active (mode Auto)"
+                  checked={settings.gamepad.autoHideTouch}
+                  onToggle={() =>
+                    onUpdateSettings((prev) => ({
+                      ...prev,
+                      gamepad: {
+                        ...prev.gamepad,
+                        autoHideTouch: !prev.gamepad.autoHideTouch,
+                      },
+                    }))
+                  }
+                />
+              </div>
+
+              {/* Button Symbol Style */}
+              <div>
+                <div className="text-xs font-semibold uppercase tracking-wider text-[#f4f1ea]/55 mb-2">
+                  Style des symboles
+                </div>
+                <div className="grid grid-cols-4 gap-2">
+                  {(
+                    [
+                      { id: 'auto', label: 'Auto' },
+                      { id: 'xbox', label: 'Xbox' },
+                      { id: 'playstation', label: 'PS' },
+                      { id: 'nintendo', label: 'Switch' },
+                    ] as const
+                  ).map((opt) => (
+                    <button
+                      key={opt.id}
+                      type="button"
+                      onClick={() =>
+                        onUpdateSettings((prev) => ({
+                          ...prev,
+                          gamepad: {
+                            ...prev.gamepad,
+                            brand: opt.id as 'auto' | GamepadBrand,
+                          },
+                        }))
+                      }
+                      className={`h-10 rounded-lg border text-xs font-semibold transition-colors ${
+                        settings.gamepad.brand === opt.id
+                          ? 'border-amber-400 bg-amber-500/20 text-amber-300'
+                          : 'border-white/15 bg-white/5 text-[#f4f1ea]/80 hover:border-amber-400/45'
+                      }`}
+                    >
+                      {opt.label}
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              {/* Presets */}
+              <div>
+                <div className="text-xs font-semibold uppercase tracking-wider text-[#f4f1ea]/55 mb-2">
+                  Disposition rapide
+                </div>
+                <div className="grid grid-cols-2 gap-2">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setListeningGamepadAction(null);
+                      onUpdateSettings((prev) => ({
+                        ...prev,
+                        gamepad: {
+                          ...prev.gamepad,
+                          bindings: { ...GAMEPAD_PRESET_CLASSIC },
+                        },
+                      }));
+                    }}
+                    className={`h-10 rounded-lg border px-3 text-xs font-semibold transition-colors ${
+                      isGpClassic
+                        ? 'border-amber-400 bg-amber-500/20 text-amber-300'
+                        : 'border-white/15 bg-white/5 text-[#f4f1ea]/80 hover:border-amber-400/45'
+                    }`}
+                  >
+                    Classique ({formatGamepadButton(0, resolvedBrand)} / {formatGamepadButton(1, resolvedBrand)} / {formatGamepadButton(2, resolvedBrand)})
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setListeningGamepadAction(null);
+                      onUpdateSettings((prev) => ({
+                        ...prev,
+                        gamepad: {
+                          ...prev.gamepad,
+                          bindings: { ...GAMEPAD_PRESET_TRIGGERS },
+                        },
+                      }));
+                    }}
+                    className={`h-10 rounded-lg border px-3 text-xs font-semibold transition-colors ${
+                      isGpTriggers
+                        ? 'border-amber-400 bg-amber-500/20 text-amber-300'
+                        : 'border-white/15 bg-white/5 text-[#f4f1ea]/80 hover:border-amber-400/45'
+                    }`}
+                  >
+                    Gâchettes ({formatGamepadButton(6, resolvedBrand)} / {formatGamepadButton(7, resolvedBrand)} / {formatGamepadButton(5, resolvedBrand)})
+                  </button>
+                </div>
+              </div>
+
+              {/* Remappable Gamepad Buttons */}
+              <div>
+                <div className="flex items-center justify-between mb-2">
+                  <span className="text-xs font-semibold uppercase tracking-wider text-[#f4f1ea]/55">
+                    Boutons personnalisés
+                  </span>
+                  {listeningGamepadAction && (
+                    <span className="text-xs font-medium text-amber-300">
+                      Appuyez sur un bouton de la manette…
+                    </span>
+                  )}
+                </div>
+                <div className="space-y-1.5">
+                  {ACTION_ROWS.map((row) => {
+                    const isListening = listeningGamepadAction === row.action;
+                    const btnIndex = settings.gamepad.bindings[row.action];
+                    return (
+                      <div
+                        key={row.action}
+                        className="flex items-center justify-between gap-3 rounded-lg border border-white/10 bg-white/[0.03] px-3.5 py-2"
+                      >
+                        <div className="min-w-0">
+                          <div className="text-sm font-medium text-[#f4f1ea]">
+                            {row.label}
+                          </div>
+                          <div className="text-xs text-[#f4f1ea]/55 truncate">
+                            {row.detail}
+                          </div>
+                        </div>
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setListeningGamepadAction(isListening ? null : row.action)
+                          }
+                          className={`min-w-[104px] h-10 shrink-0 rounded-lg border px-3 font-mono-tabular text-xs font-semibold transition-colors ${
+                            isListening
+                              ? 'border-amber-400 bg-amber-500 text-[#0a0a0e]'
+                              : 'border-white/20 bg-[#0a0a0e] text-amber-300 hover:border-amber-400'
+                          }`}
+                        >
+                          {isListening
+                            ? 'Bouton…'
+                            : formatGamepadButton(btnIndex, resolvedBrand)}
+                        </button>
+                      </div>
+                    );
+                  })}
+                </div>
+              </div>
+
+              {/* Stick & D-Pad Options */}
+              <div className="space-y-2.5">
+                <ToggleRow
+                  title="Stick analogique gauche"
+                  description="Permet de courir et s'orienter sur les murs avec le stick gauche"
+                  checked={settings.gamepad.stickEnabled}
+                  onToggle={() =>
+                    onUpdateSettings((prev) => ({
+                      ...prev,
+                      gamepad: {
+                        ...prev.gamepad,
+                        stickEnabled: !prev.gamepad.stickEnabled,
+                      },
+                    }))
+                  }
+                />
+                <ToggleRow
+                  title="Bas du stick pour se tapir"
+                  description="Incliner le stick vers le bas active aussi la posture tapie et l'amorti"
+                  checked={settings.gamepad.stickDownCrouch}
+                  onToggle={() =>
+                    onUpdateSettings((prev) => ({
+                      ...prev,
+                      gamepad: {
+                        ...prev.gamepad,
+                        stickDownCrouch: !prev.gamepad.stickDownCrouch,
+                      },
+                    }))
+                  }
+                />
+                <ToggleRow
+                  title="Croix directionnelle (D-Pad)"
+                  description="Active gauche/droite sur la croix directionnelle en parallèle du stick"
+                  checked={settings.gamepad.dpadEnabled}
+                  onToggle={() =>
+                    onUpdateSettings((prev) => ({
+                      ...prev,
+                      gamepad: {
+                        ...prev.gamepad,
+                        dpadEnabled: !prev.gamepad.dpadEnabled,
+                      },
+                    }))
+                  }
+                />
+              </div>
+
+              {/* Deadzone Slider */}
+              <div className="rounded-lg border border-white/10 bg-white/[0.03] p-3.5">
+                <div className="flex items-center justify-between mb-2">
+                  <div>
+                    <div className="text-sm font-medium text-[#f4f1ea]">
+                      Zone morte du stick
+                    </div>
+                    <div className="text-xs text-[#f4f1ea]/60">
+                      Augmentez si le personnage avance seul (stick drift)
+                    </div>
+                  </div>
+                  <span className="font-mono-tabular text-xs font-semibold text-amber-300">
+                    {Math.round(settings.gamepad.deadzone * 100)}%
+                  </span>
+                </div>
+                <input
+                  type="range"
+                  min={10}
+                  max={55}
+                  step={5}
+                  value={Math.round(settings.gamepad.deadzone * 100)}
+                  onChange={(e) =>
+                    onUpdateSettings((prev) => ({
+                      ...prev,
+                      gamepad: {
+                        ...prev.gamepad,
+                        deadzone: Number(e.target.value) / 100,
+                      },
+                    }))
+                  }
+                  aria-label="Zone morte du stick analogique"
+                  className="w-full accent-amber-500 cursor-pointer"
+                />
+              </div>
+
+              {/* Vibration Toggle + Test */}
+              <div className="rounded-lg border border-white/10 bg-white/[0.03] p-3.5 space-y-2.5">
+                <div className="flex items-center justify-between gap-4">
+                  <div className="min-w-0">
+                    <div className="text-sm font-medium text-[#f4f1ea]">
+                      Vibrations de la manette
+                    </div>
+                    <div className="text-xs text-[#f4f1ea]/60">
+                      Retours légers sur les chutes lourdes, dégâts et bris d&apos;objets
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    role="switch"
+                    aria-checked={settings.gamepad.vibration}
+                    onClick={() =>
+                      onUpdateSettings((prev) => ({
+                        ...prev,
+                        gamepad: {
+                          ...prev.gamepad,
+                          vibration: !prev.gamepad.vibration,
+                        },
+                      }))
+                    }
+                    className={`relative inline-flex h-7 w-12 shrink-0 items-center rounded-full border transition-colors ${
+                      settings.gamepad.vibration
+                        ? 'border-amber-400 bg-amber-500'
+                        : 'border-white/20 bg-white/10'
+                    }`}
+                  >
+                    <span
+                      className={`inline-block h-5 w-5 transform rounded-full bg-[#0a0a0e] transition-transform ${
+                        settings.gamepad.vibration ? 'translate-x-6' : 'translate-x-1'
+                      }`}
+                    />
+                  </button>
+                </div>
+                {gamepadInfo.connected && gamepadInfo.supportsVibration && (
+                  <button
+                    type="button"
+                    onClick={onTestRumble}
+                    className="inline-flex h-9 items-center gap-2 rounded-lg border border-amber-500/35 bg-amber-500/10 px-3 text-xs font-semibold text-amber-300 hover:bg-amber-500/20"
+                  >
+                    <Vibrate className="h-4 w-4" />
+                    <span>Tester la vibration</span>
+                  </button>
+                )}
+              </div>
+            </div>
           )}
 
           {tab === 'mobile' && (
@@ -660,6 +1112,7 @@ export function SettingsModal({
             type="button"
             onClick={() => {
               setListeningAction(null);
+              setListeningGamepadAction(null);
               onResetSettings();
             }}
             className="inline-flex h-10 items-center gap-1.5 rounded-lg border border-white/15 px-3 text-xs font-medium text-[#f4f1ea]/75 hover:border-amber-400/50 hover:text-[#f4f1ea]"

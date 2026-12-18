@@ -7,6 +7,15 @@ import {
   LEVELS,
   pickNextInfiniteBlock,
 } from './levels';
+import {
+  DISCONNECTED_GAMEPAD_INFO,
+  formatGamepadButton,
+  getActiveGamepad,
+  getGamepadConnectionInfo,
+  isButtonPressed,
+  resolveGamepadBrand,
+  rumbleGamepad,
+} from './gamepad';
 import { renderGameFrame } from './renderer';
 import { DEFAULT_SETTINGS } from './storage';
 import {
@@ -14,10 +23,12 @@ import {
   Collectible,
   ControlAction,
   GameMode,
+  GamepadConnectionInfo,
   GameScreenState,
   GameSettings,
   Guard,
   HudSnapshot,
+  InputDevice,
   LaserHazard,
   LevelDef,
   Particle,
@@ -45,6 +56,9 @@ export interface EngineCallbacks {
     collectiblesFound: number;
   }) => void;
   onPauseRequested: () => void;
+  onGamepadChange?: (info: GamepadConnectionInfo) => void;
+  onInputDeviceChange?: (device: InputDevice) => void;
+  onConfirmRequested?: () => void;
 }
 
 const GRAVITY = 1850;
@@ -133,9 +147,26 @@ export class GameEngine {
   private settings: GameSettings = {
     ...DEFAULT_SETTINGS,
     keyBindings: { ...DEFAULT_SETTINGS.keyBindings },
+    gamepad: {
+      ...DEFAULT_SETTINGS.gamepad,
+      bindings: { ...DEFAULT_SETTINGS.gamepad.bindings },
+    },
   };
   private keysHeld = new Set<string>();
   private touchHeld = { left: false, right: false, crouch: false, jump: false };
+  private gamepadHeld = { left: false, right: false, crouch: false, jump: false };
+  private gamepadPrev: Record<ControlAction, boolean> = {
+    left: false,
+    right: false,
+    jump: false,
+    crouch: false,
+    action: false,
+    nightVision: false,
+    pause: false,
+  };
+  private gamepadInfo: GamepadConnectionInfo = DISCONNECTED_GAMEPAD_INFO;
+  private gamepadRebinding = false;
+  private lastInputDevice: InputDevice = 'keyboard';
   private crouchToggled = false;
   private isRebinding = false;
   private jumpJustPressed = false;
@@ -214,6 +245,7 @@ export class GameEngine {
     if (e.repeat) return;
 
     soundEngine.unlock();
+    this.setInputDevice('keyboard');
     this.keysHeld.add(e.code);
 
     if (this.matchesAction(e.code, 'pause')) {
@@ -261,10 +293,156 @@ export class GameEngine {
     this.touchHeld = { left: false, right: false, crouch: false, jump: false };
   };
 
+  private setInputDevice(device: InputDevice) {
+    if (this.lastInputDevice !== device) {
+      this.lastInputDevice = device;
+      this.callbacks.onInputDeviceChange?.(device);
+    }
+  }
+
+  private handleGamepadEvent = () => {
+    this.syncGamepadConnection();
+  };
+
+  private syncGamepadConnection() {
+    const pad = getActiveGamepad();
+    const next = getGamepadConnectionInfo(pad);
+    if (
+      next.connected !== this.gamepadInfo.connected ||
+      next.id !== this.gamepadInfo.id ||
+      next.index !== this.gamepadInfo.index
+    ) {
+      this.gamepadInfo = next;
+      this.callbacks.onGamepadChange?.(next);
+      if (!next.connected) {
+        this.resetGamepadHeld();
+      }
+    }
+  }
+
+  private resetGamepadHeld() {
+    this.gamepadHeld = { left: false, right: false, crouch: false, jump: false };
+    this.gamepadPrev = {
+      left: false,
+      right: false,
+      jump: false,
+      crouch: false,
+      action: false,
+      nightVision: false,
+      pause: false,
+    };
+  }
+
+  private pollGamepad() {
+    const pad = getActiveGamepad();
+    const nextInfo = getGamepadConnectionInfo(pad);
+    if (
+      nextInfo.connected !== this.gamepadInfo.connected ||
+      nextInfo.id !== this.gamepadInfo.id ||
+      nextInfo.index !== this.gamepadInfo.index
+    ) {
+      this.gamepadInfo = nextInfo;
+      this.callbacks.onGamepadChange?.(nextInfo);
+    }
+
+    if (!pad || !this.settings.gamepad.enabled) {
+      this.resetGamepadHeld();
+      return;
+    }
+
+    if (this.gamepadRebinding) {
+      this.resetGamepadHeld();
+      return;
+    }
+
+    const gp = this.settings.gamepad;
+    const b = gp.bindings;
+    const dz = gp.deadzone;
+
+    const axisX = pad.axes[0] ?? 0;
+    const axisY = pad.axes[1] ?? 0;
+
+    const stickLeft = gp.stickEnabled && axisX < -dz;
+    const stickRight = gp.stickEnabled && axisX > dz;
+    const stickDown = gp.stickEnabled && gp.stickDownCrouch && axisY > Math.max(dz, 0.35);
+
+    const dpadLeft = gp.dpadEnabled && isButtonPressed(pad, 14);
+    const dpadRight = gp.dpadEnabled && isButtonPressed(pad, 15);
+    const dpadDown = gp.dpadEnabled && isButtonPressed(pad, 13);
+
+    const leftNow = isButtonPressed(pad, b.left) || dpadLeft || stickLeft;
+    const rightNow = isButtonPressed(pad, b.right) || dpadRight || stickRight;
+    const jumpNow = isButtonPressed(pad, b.jump);
+    const crouchNow = isButtonPressed(pad, b.crouch) || stickDown || (b.crouch === 13 && dpadDown);
+    const actionNow = isButtonPressed(pad, b.action);
+    const nvNow = isButtonPressed(pad, b.nightVision);
+    const pauseNow = isButtonPressed(pad, b.pause);
+
+    const anyPressed =
+      leftNow || rightNow || jumpNow || crouchNow || actionNow || nvNow || pauseNow;
+    if (anyPressed) {
+      soundEngine.unlock();
+      this.setInputDevice('gamepad');
+    }
+
+    // Pause / Resume works in PLAYING & PAUSED
+    if (pauseNow && !this.gamepadPrev.pause) {
+      if (this.screenState === 'PLAYING' || this.screenState === 'PAUSED') {
+        this.callbacks.onPauseRequested();
+      } else if (this.screenState === 'TITLE_MENU') {
+        this.callbacks.onConfirmRequested?.();
+      }
+    }
+
+    // Confirm start from Title screen with Jump button (A / Cross)
+    if (this.screenState === 'TITLE_MENU' && jumpNow && !this.gamepadPrev.jump) {
+      this.callbacks.onConfirmRequested?.();
+    }
+
+    if (this.screenState === 'PLAYING') {
+      if (jumpNow && !this.gamepadPrev.jump) {
+        this.jumpJustPressed = true;
+        this.jumpBuffer = 0.125;
+      } else if (!jumpNow && this.gamepadPrev.jump && this.catVy < -180) {
+        this.catVy *= 0.54;
+      }
+
+      if (crouchNow && !this.gamepadPrev.crouch && this.settings.crouchMode === 'toggle') {
+        this.crouchToggled = !this.crouchToggled;
+      }
+
+      if (actionNow && !this.gamepadPrev.action) {
+        this.actionJustPressed = true;
+      }
+
+      if (nvNow && !this.gamepadPrev.nightVision) {
+        this.toggleNightVision();
+      }
+    }
+
+    this.gamepadHeld = {
+      left: leftNow,
+      right: rightNow,
+      crouch: crouchNow,
+      jump: jumpNow,
+    };
+    this.gamepadPrev = {
+      left: leftNow,
+      right: rightNow,
+      jump: jumpNow,
+      crouch: crouchNow,
+      action: actionNow,
+      nightVision: nvNow,
+      pause: pauseNow,
+    };
+  }
+
   private bindEvents() {
     window.addEventListener('keydown', this.handleKeyDown);
     window.addEventListener('keyup', this.handleKeyUp);
     window.addEventListener('blur', this.handleBlur);
+    window.addEventListener('gamepadconnected', this.handleGamepadEvent);
+    window.addEventListener('gamepaddisconnected', this.handleGamepadEvent);
   }
 
   public destroy() {
@@ -275,15 +453,19 @@ export class GameEngine {
     window.removeEventListener('keydown', this.handleKeyDown);
     window.removeEventListener('keyup', this.handleKeyUp);
     window.removeEventListener('blur', this.handleBlur);
+    window.removeEventListener('gamepadconnected', this.handleGamepadEvent);
+    window.removeEventListener('gamepaddisconnected', this.handleGamepadEvent);
   }
 
   public startLoop() {
     if (this.rafId !== null) return;
+    this.syncGamepadConnection();
     this.lastTs = performance.now();
     const tick = (now: number) => {
       const rawDt = (now - this.lastTs) / 1000;
       this.lastTs = now;
       const dt = Math.min(Math.max(rawDt, 0), 0.05);
+      this.pollGamepad();
       this.step(dt);
       this.draw();
       this.rafId = requestAnimationFrame(tick);
@@ -330,6 +512,10 @@ export class GameEngine {
     this.settings = {
       ...next,
       keyBindings: { ...next.keyBindings },
+      gamepad: {
+        ...next.gamepad,
+        bindings: { ...next.gamepad.bindings },
+      },
     };
     soundEngine.setVolume(next.masterVolume);
     if (next.crouchMode === 'hold') {
@@ -347,8 +533,26 @@ export class GameEngine {
     }
   }
 
+  public setGamepadRebinding(active: boolean) {
+    this.gamepadRebinding = active;
+    if (active) {
+      this.resetGamepadHeld();
+    }
+  }
+
+  public testGamepadRumble() {
+    rumbleGamepad(220, 0.55, 0.8, true);
+  }
+
+  public getGamepadInfo(): GamepadConnectionInfo {
+    return this.gamepadInfo;
+  }
+
   public setTouchControl(control: 'left' | 'right' | 'crouch' | 'jump', pressed: boolean) {
     soundEngine.unlock();
+    if (pressed) {
+      this.setInputDevice('touch');
+    }
     const prev = this.touchHeld[control];
     this.touchHeld[control] = pressed;
     if (control === 'jump' && pressed && !prev) {
@@ -570,18 +774,18 @@ export class GameEngine {
   }
 
   private isHeldLeft() {
-    return this.isActionHeld('left') || this.touchHeld.left;
+    return this.isActionHeld('left') || this.touchHeld.left || this.gamepadHeld.left;
   }
 
   private isHeldRight() {
-    return this.isActionHeld('right') || this.touchHeld.right;
+    return this.isActionHeld('right') || this.touchHeld.right || this.gamepadHeld.right;
   }
 
   private isHeldCrouch() {
     if (this.settings.crouchMode === 'toggle') {
       return this.crouchToggled;
     }
-    return this.isActionHeld('crouch') || this.touchHeld.crouch;
+    return this.isActionHeld('crouch') || this.touchHeld.crouch || this.gamepadHeld.crouch;
   }
 
   private step(dt: number) {
@@ -698,6 +902,7 @@ export class GameEngine {
       this.catY < g.y + g.h + 16
     ) {
       soundEngine.playVictory();
+      rumbleGamepad(180, 0.35, 0.5, this.settings.gamepad.vibration);
       this.screenState = 'LEVEL_COMPLETE';
       const timeBonus = Math.max(0, Math.round((this.level.parTime - this.elapsed) * 25));
       const ghostBonus = this.alertsTriggered === 0 ? 500 : 0;
@@ -1024,6 +1229,7 @@ export class GameEngine {
           if (impactVy > 510) {
             // Hard landing emits noise ring!
             this.triggerShake(4.5, 0.14);
+            rumbleGamepad(90, 0.28, 0.42, this.settings.gamepad.vibration);
             this.emitSoundWave(this.catX, this.catY, 195, '#f59e0b', 'cat_step');
             for (let i = 0; i < 8; i++) {
               this.spawnParticle(
@@ -1207,6 +1413,7 @@ export class GameEngine {
     soundEngine.playShatter();
     this.hitstopTimer = 0.045;
     this.triggerShake(hitGuard ? 7.5 : 4.5, 0.18);
+    rumbleGamepad(hitGuard ? 160 : 95, hitGuard ? 0.5 : 0.25, hitGuard ? 0.7 : 0.35, this.settings.gamepad.vibration);
 
     const cx = prop.x + prop.w * 0.5;
     const cy = prop.y + prop.h * 0.5;
@@ -1375,6 +1582,7 @@ export class GameEngine {
     this.hissTimer = 0.45;
     this.hitstopTimer = 0.05;
     this.triggerShake(9, 0.28);
+    rumbleGamepad(260, 0.65, 0.9, this.settings.gamepad.vibration);
     soundEngine.playHit();
 
       if (this.lives <= 0) {
@@ -1496,13 +1704,22 @@ export class GameEngine {
     const nearProp = this.getNearbyProp();
     let contextHint: string | null = null;
     if (nearProp) {
-      const actLabel = this.settings.keyBindings.action.label;
+      const brand = resolveGamepadBrand(this.settings.gamepad, this.gamepadInfo.brand);
+      const actLabel =
+        this.lastInputDevice === 'gamepad'
+          ? formatGamepadButton(this.settings.gamepad.bindings.action, brand)
+          : this.settings.keyBindings.action.label;
       contextHint =
         nearProp.kind === 'pot'
           ? `${actLabel} : Pousser le pot`
           : `${actLabel} : Renverser la bouteille`;
     } else if (this.onWallDir !== 0 && !this.grounded) {
-      contextHint = `${this.settings.keyBindings.jump.label} : Bond mural`;
+      const brand = resolveGamepadBrand(this.settings.gamepad, this.gamepadInfo.brand);
+      const jumpLabel =
+        this.lastInputDevice === 'gamepad'
+          ? formatGamepadButton(this.settings.gamepad.bindings.jump, brand)
+          : this.settings.keyBindings.jump.label;
+      contextHint = `${jumpLabel} : Bond mural`;
     }
 
     this.inUnderground = this.level.undergroundZones.some(

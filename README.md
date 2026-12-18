@@ -17,22 +17,23 @@ Parcourez **10 quartiers progressifs** mêlant toits crépusculaires, caves et c
 
 ---
 
-## Commandes & Paramètres (PC et Mobile)
+## Commandes & Paramètres (PC, Manette et Mobile)
 
 Toutes les commandes sont configurables depuis le bouton **Paramètres** (écran titre et menu Pause) et sauvegardées localement :
 
-| Action | Clavier par défaut (AZERTY) | Mobile / Tactile |
-| --- | --- | --- |
-| Courir / S'orienter sur un mur | `Q` / `D` (ou `←` / `→`) | Boutons `←` / `→` (multi-touch) |
-| Sauter / Bond mural | `Espace` (ou `Z` / `↑`) | Bouton `Saut` |
-| Se tapir / Conduits bas / Amortir | `S` (ou `↓` / `Shift`) | Bouton `Tapir` (maintien ou bascule) |
-| Miauler / Pousser un objet proche | `E` | Bouton `Miaou / Pousser` |
-| Vision nocturne | `V` | Bouton `Vision` (en haut à droite) |
-| Pause / Reprendre | `Échap` (ou `P`) | Bouton `Pause` |
+| Action | Clavier (AZERTY) | Manette (Xbox / PS / Switch) | Mobile / Tactile |
+| --- | --- | --- | --- |
+| Courir / S'orienter sur un mur | `Q` / `D` (ou `←` / `→`) | Stick gauche ou `D-←` / `D-→` | Boutons `←` / `→` (multi-touch) |
+| Sauter / Bond mural | `Espace` (ou `Z` / `↑`) | `A` / `✕` / `B` | Bouton `Saut` |
+| Se tapir / Conduits bas / Amortir | `S` (ou `↓` / `Shift`) | `B` / `○` / `A` ou stick ↓ | Bouton `Tapir` (maintien ou bascule) |
+| Miauler / Pousser un objet proche | `E` | `X` / `□` / `Y` | Bouton `Miaou / Pousser` |
+| Vision nocturne | `V` | `Y` / `△` / `X` | Bouton `Vision` (en haut à droite) |
+| Pause / Reprendre | `Échap` (ou `P`) | `Menu` / `Options` / `+` | Bouton `Pause` |
 
 ### Options disponibles dans Paramètres
 
 - **Clavier PC** : préréglages rapides (**AZERTY**, **QWERTY**, **Flèches**), réattribution individuelle de chaque touche, activation/désactivation des flèches secondaires et mode de posture tapie (**Maintenir** ou **Basculer**).
+- **Manette (PC & Mobile Bluetooth/USB)** : détection en temps réel des manettes compatibles Gamepad API (Xbox, PlayStation DualShock/DualSense, Nintendo Switch Pro, manettes Bluetooth Android/iOS), choix du style des symboles (**Auto**, **Xbox**, **PS**, **Switch**), préréglages (**Classique** ou **Gâchettes L2/R2**), réattribution de chaque bouton, réglage de la **zone morte du stick**, activation du stick/D-Pad, vibrations avec bouton de test, et masquage automatique des contrôles tactiles sur mobile quand une manette est connectée.
 - **Mobile & Tactile** : affichage (**Automatique**, **Toujours**, **Désactivé**), disposition des pouces (**Standard** ou **Gaucher**), taille des boutons (**Compact**, **Normal**, **Grand**) et réglage d'opacité (`45 %` à `100 %`).
 - **Audio & Confort** : volume principal des effets sonores (`0–100 %`), secousses d'impact, affichage des indices dans le décor et rétablissement automatique sur les rebords.
 
@@ -124,7 +125,8 @@ src/
     ├── types.ts             # Types des entités, blocs modulaires, paramètres, HUD et sauvegarde
     ├── blocks.ts            # Bibliothèque des 14 blocs modulaires (toits, souterrains, transitions)
     ├── levels.ts            # Assemblage des 10 parcours + générateur du Mode Infini
-    ├── engine.ts            # Moteur physique 60 FPS, touches personnalisées, streaming infini et IA
+    ├── engine.ts            # Moteur physique 60 FPS, clavier/tactile/manette, streaming infini et IA
+    ├── gamepad.ts           # Gestion des manettes Bluetooth/USB (Gamepad API, profils, vibrations)
     ├── catAnimation.ts      # Squelette du chat (IK 4 pattes + queue Verlet + silhouette vectorielle)
     ├── renderer.ts          # Rendu crépusculaire, parallaxe, caves, lasers et vision nocturne
     ├── audio.ts             # Synthétiseur audio procédural (Web Audio API + volume maître)

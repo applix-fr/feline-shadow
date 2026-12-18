@@ -1,3 +1,4 @@
+import { DEFAULT_GAMEPAD_SETTINGS } from './gamepad';
 import { GameSettings, KeyBindings, SaveData } from './types';
 
 const STORAGE_KEY = 'ombre_feline_save_v2';
@@ -44,6 +45,10 @@ export const DEFAULT_SETTINGS: GameSettings = {
   screenShake: true,
   showHints: true,
   autoMantle: true,
+  gamepad: {
+    ...DEFAULT_GAMEPAD_SETTINGS,
+    bindings: { ...DEFAULT_GAMEPAD_SETTINGS.bindings },
+  },
 };
 
 const DEFAULT_SAVE: SaveData = {
@@ -52,7 +57,14 @@ const DEFAULT_SAVE: SaveData = {
   bestInfiniteMeters: 0,
   bestInfiniteBlocks: 0,
   muted: false,
-  settings: { ...DEFAULT_SETTINGS, keyBindings: { ...PRESET_AZERTY } },
+  settings: {
+    ...DEFAULT_SETTINGS,
+    keyBindings: { ...PRESET_AZERTY },
+    gamepad: {
+      ...DEFAULT_GAMEPAD_SETTINGS,
+      bindings: { ...DEFAULT_GAMEPAD_SETTINGS.bindings },
+    },
+  },
 };
 
 export function loadSaveData(): SaveData {
@@ -62,11 +74,19 @@ export function loadSaveData(): SaveData {
       return {
         ...DEFAULT_SAVE,
         records: {},
-        settings: { ...DEFAULT_SETTINGS, keyBindings: { ...PRESET_AZERTY } },
+        settings: {
+          ...DEFAULT_SETTINGS,
+          keyBindings: { ...PRESET_AZERTY },
+          gamepad: {
+            ...DEFAULT_GAMEPAD_SETTINGS,
+            bindings: { ...DEFAULT_GAMEPAD_SETTINGS.bindings },
+          },
+        },
       };
     }
     const parsed = JSON.parse(raw) as Partial<SaveData>;
     const rawSettings = parsed.settings ?? ({} as Partial<GameSettings>);
+    const rawGamepad = rawSettings.gamepad ?? ({} as Partial<GameSettings['gamepad']>);
     return {
       unlockedLevel: Math.max(1, Math.min(10, parsed.unlockedLevel ?? 1)),
       records: parsed.records ?? {},
@@ -88,13 +108,34 @@ export function loadSaveData(): SaveData {
         screenShake: rawSettings.screenShake ?? DEFAULT_SETTINGS.screenShake,
         showHints: rawSettings.showHints ?? DEFAULT_SETTINGS.showHints,
         autoMantle: rawSettings.autoMantle ?? DEFAULT_SETTINGS.autoMantle,
+        gamepad: {
+          enabled: rawGamepad.enabled ?? DEFAULT_GAMEPAD_SETTINGS.enabled,
+          bindings: {
+            ...DEFAULT_GAMEPAD_SETTINGS.bindings,
+            ...(rawGamepad.bindings ?? {}),
+          },
+          brand: rawGamepad.brand ?? DEFAULT_GAMEPAD_SETTINGS.brand,
+          stickEnabled: rawGamepad.stickEnabled ?? DEFAULT_GAMEPAD_SETTINGS.stickEnabled,
+          stickDownCrouch: rawGamepad.stickDownCrouch ?? DEFAULT_GAMEPAD_SETTINGS.stickDownCrouch,
+          dpadEnabled: rawGamepad.dpadEnabled ?? DEFAULT_GAMEPAD_SETTINGS.dpadEnabled,
+          deadzone: Math.max(0.1, Math.min(0.55, rawGamepad.deadzone ?? DEFAULT_GAMEPAD_SETTINGS.deadzone)),
+          vibration: rawGamepad.vibration ?? DEFAULT_GAMEPAD_SETTINGS.vibration,
+          autoHideTouch: rawGamepad.autoHideTouch ?? DEFAULT_GAMEPAD_SETTINGS.autoHideTouch,
+        },
       },
     };
   } catch {
     return {
       ...DEFAULT_SAVE,
       records: {},
-      settings: { ...DEFAULT_SETTINGS, keyBindings: { ...PRESET_AZERTY } },
+      settings: {
+        ...DEFAULT_SETTINGS,
+        keyBindings: { ...PRESET_AZERTY },
+        gamepad: {
+          ...DEFAULT_GAMEPAD_SETTINGS,
+          bindings: { ...DEFAULT_GAMEPAD_SETTINGS.bindings },
+        },
+      },
     };
   }
 }

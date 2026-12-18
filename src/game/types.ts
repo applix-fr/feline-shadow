@@ -227,6 +227,33 @@ export interface KeyBinding {
 
 export type KeyBindings = Record<ControlAction, KeyBinding>;
 
+export type InputDevice = 'keyboard' | 'touch' | 'gamepad';
+
+export type GamepadBrand = 'xbox' | 'playstation' | 'nintendo' | 'generic';
+
+export type GamepadBindings = Record<ControlAction, number>;
+
+export interface GamepadSettings {
+  enabled: boolean;
+  bindings: GamepadBindings;
+  brand: 'auto' | GamepadBrand;
+  stickEnabled: boolean;
+  stickDownCrouch: boolean;
+  dpadEnabled: boolean;
+  deadzone: number; // 0.1 .. 0.55
+  vibration: boolean;
+  autoHideTouch: boolean;
+}
+
+export interface GamepadConnectionInfo {
+  connected: boolean;
+  id: string;
+  name: string;
+  brand: GamepadBrand;
+  index: number | null;
+  supportsVibration: boolean;
+}
+
 export interface GameSettings {
   keyBindings: KeyBindings;
   allowArrowKeys: boolean;
@@ -239,6 +266,7 @@ export interface GameSettings {
   screenShake: boolean;
   showHints: boolean;
   autoMantle: boolean;
+  gamepad: GamepadSettings;
 }
 
 export interface LevelRecord {

@@ -14,6 +14,12 @@ import { soundEngine } from './game/audio';
 import { GameEngine } from './game/engine';
 import { LEVELS } from './game/levels';
 import {
+  DEFAULT_GAMEPAD_SETTINGS,
+  DISCONNECTED_GAMEPAD_INFO,
+  formatGamepadButton,
+  resolveGamepadBrand,
+} from './game/gamepad';
+import {
   DEFAULT_SETTINGS,
   loadSaveData,
   persistSaveData,
@@ -23,9 +29,11 @@ import {
 } from './game/storage';
 import {
   GameMode,
+  GamepadConnectionInfo,
   GameScreenState,
   GameSettings,
   HudSnapshot,
+  InputDevice,
   SaveData,
 } from './game/types';
 
@@ -76,11 +84,16 @@ export default function App() {
   const [selectedLevelId, setSelectedLevelId] = useState<number>(1);
   const [screen, setScreen] = useState<GameScreenState>('TITLE_MENU');
   const [settingsOpen, setSettingsOpen] = useState(false);
+  const [gamepadInfo, setGamepadInfo] = useState<GamepadConnectionInfo>(
+    DISCONNECTED_GAMEPAD_INFO
+  );
+  const [lastInputDevice, setLastInputDevice] = useState<InputDevice>('keyboard');
   const [isTouchCapable, setIsTouchCapable] = useState<boolean>(() => {
     if (typeof window === 'undefined') return false;
     const coarse = window.matchMedia?.('(pointer: coarse)').matches ?? false;
     return coarse || window.innerWidth < 768 || navigator.maxTouchPoints > 0;
   });
+  const confirmRef = useRef<() => void>(() => {});
   const [completion, setCompletion] = useState<CompletionStats | null>(null);
   const [gameOverInfo, setGameOverInfo] = useState<GameOverInfo>({
     reason: 'Repéré sur les toits',
@@ -157,6 +170,9 @@ export default function App() {
         }
       },
       onPauseRequested: handlePauseToggle,
+      onGamepadChange: (info) => setGamepadInfo(info),
+      onInputDeviceChange: (device) => setLastInputDevice(device),
+      onConfirmRequested: () => confirmRef.current(),
     });
 
     const syncSize = () => {
@@ -258,6 +274,10 @@ export default function App() {
         settings: {
           ...DEFAULT_SETTINGS,
           keyBindings: { ...PRESET_AZERTY },
+          gamepad: {
+            ...DEFAULT_GAMEPAD_SETTINGS,
+            bindings: { ...DEFAULT_GAMEPAD_SETTINGS.bindings },
+          },
         },
       };
       soundEngine.setMuted(false);
@@ -270,6 +290,26 @@ export default function App() {
   const handleRebindingChange = useCallback((active: boolean) => {
     engineRef.current?.setRebinding(active);
   }, []);
+
+  const handleGamepadRebindingChange = useCallback((active: boolean) => {
+    engineRef.current?.setGamepadRebinding(active);
+  }, []);
+
+  const handleTestRumble = useCallback(() => {
+    engineRef.current?.testGamepadRumble();
+  }, []);
+
+  // Keep gamepad confirm handler synchronized with latest menu state without recreating engine
+  useEffect(() => {
+    confirmRef.current = () => {
+      if (settingsOpen || screen !== 'TITLE_MENU') return;
+      if (menuTab === 'INFINITE') {
+        startInfinite();
+      } else {
+        startDistrict(selectedLevelId);
+      }
+    };
+  }, [settingsOpen, screen, menuTab, selectedLevelId, startInfinite, startDistrict]);
 
   // Enter / Space shortcut to start from Title Menu (disabled while Settings modal is open)
   useEffect(() => {
@@ -302,9 +342,20 @@ export default function App() {
   const currentLevel = LEVELS.find((l) => l.id === selectedLevelId) ?? LEVELS[0];
   const { settings } = saveData;
   const kb = settings.keyBindings;
+  const gp = settings.gamepad;
+  const gpBrand = resolveGamepadBrand(gp, gamepadInfo.brand);
+  const usingGamepad = gp.enabled && gamepadInfo.connected;
+  const showGamepadLabels = usingGamepad && lastInputDevice === 'gamepad';
+  const hideTouchForGamepad = usingGamepad && gp.autoHideTouch;
   const showTouchOverlay =
     settings.touchControls === 'always' ||
-    (settings.touchControls === 'auto' && isTouchCapable);
+    (settings.touchControls === 'auto' && isTouchCapable && !hideTouchForGamepad);
+
+  const labelJump = showGamepadLabels ? formatGamepadButton(gp.bindings.jump, gpBrand) : kb.jump.label;
+  const labelCrouch = showGamepadLabels ? formatGamepadButton(gp.bindings.crouch, gpBrand) : kb.crouch.label;
+  const labelAction = showGamepadLabels ? formatGamepadButton(gp.bindings.action, gpBrand) : kb.action.label;
+  const labelVision = showGamepadLabels ? formatGamepadButton(gp.bindings.nightVision, gpBrand) : kb.nightVision.label;
+  const labelPause = showGamepadLabels ? formatGamepadButton(gp.bindings.pause, gpBrand) : kb.pause.label;
 
   const touchSquareClass =
     settings.touchSize === 'compact'
@@ -538,10 +589,13 @@ export default function App() {
 
           {/* Single Flat Control-Hint Line */}
           <div className="text-xs text-[#f4f1ea]/75 tracking-wide">
+            {usingGamepad ? `Manette détectée (${gamepadInfo.name}) · ` : ''}
             {showTouchOverlay
-              ? 'Tactile activé (multi-touch) · Réglable dans Paramètres · '
+              ? 'Tactile activé (multi-touch) · '
               : ''}
-            {kb.left.label} / {kb.right.label} Déplacer · {kb.jump.label} Saut &amp; Bond mural · {kb.crouch.label} Conduits &amp; Amorti · {kb.action.label} Miauler / Pousser · {kb.nightVision.label} Vision · {kb.pause.label} Pause
+            {showGamepadLabels
+              ? `Stick / D-Pad Déplacer · ${labelJump} Saut & Bond mural · ${labelCrouch} Conduits & Amorti · ${labelAction} Miauler / Pousser · ${labelVision} Vision · ${labelPause} Pause`
+              : `${kb.left.label} / ${kb.right.label} Déplacer · ${kb.jump.label} Saut & Bond mural · ${kb.crouch.label} Conduits & Amorti · ${kb.action.label} Miauler / Pousser · ${kb.nightVision.label} Vision · ${kb.pause.label} Pause`}
           </div>
         </div>
       )}
@@ -596,7 +650,7 @@ export default function App() {
               {/* Night Vision Energy */}
               <div className="flex items-center gap-2 text-xs">
                 <span className={hud.nightVision ? 'text-emerald-300 font-semibold' : 'text-[#f4f1ea]/75'}>
-                  Vision [{kb.nightVision.label}]
+                  Vision [{labelVision}]
                 </span>
                 <div className="h-1.5 w-14 overflow-hidden rounded-sm bg-white/15">
                   <div
@@ -617,7 +671,7 @@ export default function App() {
                 }`}
               >
                 {hud.meowCooldown <= 0
-                  ? `Miaou [${kb.action.label}] Prêt`
+                  ? `Miaou [${labelAction}] Prêt`
                   : `Miaou ${hud.meowCooldown.toFixed(1)}s`}
               </span>
 
@@ -951,10 +1005,13 @@ export default function App() {
         onClose={() => setSettingsOpen(false)}
         settings={settings}
         muted={saveData.muted}
+        gamepadInfo={gamepadInfo}
         onUpdateSettings={updateSettings}
         onToggleMute={toggleMute}
         onResetSettings={resetSettings}
         onRebindingChange={handleRebindingChange}
+        onGamepadRebindingChange={handleGamepadRebindingChange}
+        onTestRumble={handleTestRumble}
       />
     </div>
   );
