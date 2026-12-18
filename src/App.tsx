@@ -299,6 +299,12 @@ export default function App() {
     engineRef.current?.testGamepadRumble();
   }, []);
 
+  const handleScanGamepad = useCallback(() => {
+    if (engineRef.current) {
+      setGamepadInfo(engineRef.current.scanGamepad());
+    }
+  }, []);
+
   // Keep gamepad confirm handler synchronized with latest menu state without recreating engine
   useEffect(() => {
     confirmRef.current = () => {
@@ -1012,6 +1018,7 @@ export default function App() {
         onRebindingChange={handleRebindingChange}
         onGamepadRebindingChange={handleGamepadRebindingChange}
         onTestRumble={handleTestRumble}
+        onScanGamepad={handleScanGamepad}
       />
     </div>
   );

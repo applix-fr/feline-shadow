@@ -10,9 +10,8 @@ import {
 import {
   DISCONNECTED_GAMEPAD_INFO,
   formatGamepadButton,
-  getActiveGamepad,
-  getGamepadConnectionInfo,
   isButtonPressed,
+  probeGamepads,
   resolveGamepadBrand,
   rumbleGamepad,
 } from './gamepad';
@@ -304,20 +303,35 @@ export class GameEngine {
     this.syncGamepadConnection();
   };
 
-  private syncGamepadConnection() {
-    const pad = getActiveGamepad();
-    const next = getGamepadConnectionInfo(pad);
-    if (
-      next.connected !== this.gamepadInfo.connected ||
-      next.id !== this.gamepadInfo.id ||
-      next.index !== this.gamepadInfo.index
-    ) {
+  private hasGamepadInfoChanged(next: GamepadConnectionInfo): boolean {
+    const prev = this.gamepadInfo;
+    return (
+      next.connected !== prev.connected ||
+      next.status !== prev.status ||
+      next.id !== prev.id ||
+      next.index !== prev.index ||
+      next.errorMessage !== prev.errorMessage ||
+      next.slotsChecked !== prev.slotsChecked
+    );
+  }
+
+  private syncGamepadConnection(): GamepadConnectionInfo {
+    const { info: next } = probeGamepads();
+    if (this.hasGamepadInfoChanged(next)) {
       this.gamepadInfo = next;
       this.callbacks.onGamepadChange?.(next);
       if (!next.connected) {
         this.resetGamepadHeld();
       }
     }
+    return this.gamepadInfo;
+  }
+
+  public scanGamepad(): GamepadConnectionInfo {
+    const { info } = probeGamepads();
+    this.gamepadInfo = info;
+    this.callbacks.onGamepadChange?.(info);
+    return info;
   }
 
   private resetGamepadHeld() {
@@ -334,13 +348,8 @@ export class GameEngine {
   }
 
   private pollGamepad() {
-    const pad = getActiveGamepad();
-    const nextInfo = getGamepadConnectionInfo(pad);
-    if (
-      nextInfo.connected !== this.gamepadInfo.connected ||
-      nextInfo.id !== this.gamepadInfo.id ||
-      nextInfo.index !== this.gamepadInfo.index
-    ) {
+    const { pad, info: nextInfo } = probeGamepads();
+    if (this.hasGamepadInfoChanged(nextInfo)) {
       this.gamepadInfo = nextInfo;
       this.callbacks.onGamepadChange?.(nextInfo);
     }

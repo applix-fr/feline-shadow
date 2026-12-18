@@ -1,7 +1,9 @@
 import React, { useEffect, useState } from 'react';
 import {
+  AlertTriangle,
   Gamepad2,
   Keyboard,
+  RefreshCw,
   RotateCcw,
   Sliders,
   Smartphone,
@@ -46,6 +48,7 @@ interface SettingsModalProps {
   onRebindingChange: (active: boolean) => void;
   onGamepadRebindingChange: (active: boolean) => void;
   onTestRumble: () => void;
+  onScanGamepad: () => void;
 }
 
 type SettingsTab = 'pc' | 'gamepad' | 'mobile' | 'options';
@@ -149,10 +152,45 @@ export function SettingsModal({
   onRebindingChange,
   onGamepadRebindingChange,
   onTestRumble,
+  onScanGamepad,
 }: SettingsModalProps) {
   const [tab, setTab] = useState<SettingsTab>('pc');
   const [listeningAction, setListeningAction] = useState<ControlAction | null>(null);
   const [listeningGamepadAction, setListeningGamepadAction] = useState<ControlAction | null>(null);
+  const [livePressedButtons, setLivePressedButtons] = useState<number[]>([]);
+  const [liveAxes, setLiveAxes] = useState<[number, number]>([0, 0]);
+  const [scanTick, setScanTick] = useState<number>(0);
+
+  useEffect(() => {
+    if (!open || tab !== 'gamepad') return;
+    onScanGamepad();
+    let raf = 0;
+    let lastKey = '';
+    const sample = () => {
+      const pad = getActiveGamepad();
+      if (pad) {
+        const pressed: number[] = [];
+        for (let i = 0; i < pad.buttons.length; i++) {
+          if (isButtonPressed(pad, i)) pressed.push(i);
+        }
+        const ax = Number((pad.axes[0] ?? 0).toFixed(2));
+        const ay = Number((pad.axes[1] ?? 0).toFixed(2));
+        const nextKey = `${pressed.join(',')}|${ax}|${ay}`;
+        if (nextKey !== lastKey) {
+          lastKey = nextKey;
+          setLivePressedButtons(pressed);
+          setLiveAxes([ax, ay]);
+        }
+      } else if (lastKey !== '') {
+        lastKey = '';
+        setLivePressedButtons([]);
+        setLiveAxes([0, 0]);
+      }
+      raf = requestAnimationFrame(sample);
+    };
+    raf = requestAnimationFrame(sample);
+    return () => cancelAnimationFrame(raf);
+  }, [open, tab, onScanGamepad]);
 
   useEffect(() => {
     if (!open) {
@@ -562,36 +600,102 @@ export function SettingsModal({
 
           {tab === 'gamepad' && (
             <div className="space-y-4">
-              {/* Connection Status Card */}
+              {/* Connection Status & Diagnostic Card */}
               <div
-                className={`rounded-lg border px-4 py-3 ${
+                className={`rounded-lg border px-4 py-3 space-y-2.5 ${
                   gamepadInfo.connected
                     ? 'border-emerald-500/40 bg-emerald-950/25'
-                    : 'border-white/10 bg-white/[0.03]'
+                    : gamepadInfo.status === 'blocked_policy' ||
+                        gamepadInfo.status === 'insecure_context' ||
+                        gamepadInfo.status === 'unsupported'
+                      ? 'border-amber-500/50 bg-amber-950/30'
+                      : 'border-white/10 bg-white/[0.03]'
                 }`}
               >
-                <div className="flex items-center justify-between gap-3">
-                  <div className="flex items-center gap-2.5 min-w-0">
-                    <span
-                      className={`h-2.5 w-2.5 shrink-0 rounded-full ${
-                        gamepadInfo.connected ? 'bg-emerald-400' : 'bg-white/25'
-                      }`}
-                      aria-hidden="true"
-                    />
+                <div className="flex items-start justify-between gap-3">
+                  <div className="flex items-start gap-2.5 min-w-0">
+                    {gamepadInfo.status === 'blocked_policy' ||
+                    gamepadInfo.status === 'insecure_context' ||
+                    gamepadInfo.status === 'unsupported' ? (
+                      <AlertTriangle
+                        className="mt-0.5 h-4 w-4 shrink-0 text-amber-400"
+                        aria-hidden="true"
+                      />
+                    ) : (
+                      <span
+                        className={`mt-1.5 h-2.5 w-2.5 shrink-0 rounded-full ${
+                          gamepadInfo.connected ? 'bg-emerald-400' : 'bg-white/25'
+                        }`}
+                        aria-hidden="true"
+                      />
+                    )}
                     <div className="min-w-0">
-                      <div className="text-sm font-semibold text-[#f4f1ea] truncate">
+                      <div className="text-sm font-semibold text-[#f4f1ea] break-words">
                         {gamepadInfo.connected
                           ? gamepadInfo.name
-                          : 'Aucune manette détectée'}
+                          : gamepadInfo.status === 'blocked_policy'
+                            ? 'Manettes bloquées dans l’aperçu intégré'
+                            : gamepadInfo.status === 'insecure_context'
+                              ? 'Connexion non sécurisée (HTTP)'
+                              : gamepadInfo.status === 'unsupported'
+                                ? 'Manettes non prises en charge'
+                                : 'En attente d’un signal de la manette'}
                       </div>
-                      <div className="text-xs text-[#f4f1ea]/65">
+                      <div className="text-xs text-[#f4f1ea]/70 leading-relaxed mt-0.5">
                         {gamepadInfo.connected
-                          ? `Connectée${gamepadInfo.supportsVibration ? ' · Vibrations disponibles' : ' · Sans vibration'}`
-                          : 'Connectez une manette Bluetooth ou USB (Xbox, PlayStation, Switch, mobile) puis appuyez sur un bouton.'}
+                          ? `Emplacement #${(gamepadInfo.index ?? 0) + 1} · ${gamepadInfo.buttonCount} boutons · ${gamepadInfo.axisCount} axes · mapping ${gamepadInfo.mapping}${gamepadInfo.supportsVibration ? ' · Vibrations OK' : ''}`
+                          : gamepadInfo.errorMessage
+                            ? gamepadInfo.errorMessage
+                            : `Connectez votre manette Bluetooth/USB, touchez l’écran pour activer cette fenêtre, puis appuyez sur un bouton (A, ✕ ou Start).${scanTick > 0 ? ` Dernier scan : ${gamepadInfo.slotsChecked} emplacement(s) vérifié(s).` : ''}`}
                       </div>
                     </div>
                   </div>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      onScanGamepad();
+                      setScanTick((n) => n + 1);
+                    }}
+                    className="inline-flex h-9 shrink-0 items-center gap-1.5 rounded-lg border border-white/20 bg-[#0a0a0e] px-2.5 text-xs font-semibold text-[#f4f1ea] hover:border-amber-400 hover:text-amber-300"
+                  >
+                    <RefreshCw className="h-3.5 w-3.5" />
+                    <span>Scanner</span>
+                  </button>
                 </div>
+
+                {gamepadInfo.status === 'blocked_policy' && (
+                  <div className="rounded-md border border-amber-400/30 bg-[#0a0a0e]/75 px-3 py-2 text-xs text-amber-200/90 leading-relaxed">
+                    Astuce : ouvrez le lien de l’application directement dans un nouvel onglet de navigateur (Chrome / Safari) pour autoriser l’accès à votre manette.
+                  </div>
+                )}
+
+                {gamepadInfo.status === 'waiting' && gamepadInfo.inIframe && (
+                  <div className="rounded-md border border-white/10 bg-[#0a0a0e]/60 px-3 py-2 text-xs text-[#f4f1ea]/70 leading-relaxed">
+                    Vous jouez dans un aperçu intégré : si la manette ne réagit toujours pas après avoir appuyé sur un bouton, ouvrez le jeu dans un nouvel onglet plein écran (l&apos;aperçu peut bloquer les manettes).
+                  </div>
+                )}
+
+                {gamepadInfo.connected && (
+                  <div className="flex flex-wrap items-center justify-between gap-2 border-t border-white/10 pt-2 text-xs font-mono-tabular text-[#f4f1ea]/80">
+                    <span>
+                      Stick : X {liveAxes[0].toFixed(2)} · Y {liveAxes[1].toFixed(2)}
+                    </span>
+                    <span>
+                      Boutons :{' '}
+                      {livePressedButtons.length > 0
+                        ? livePressedButtons
+                            .map((idx) => `${formatGamepadButton(idx, resolvedBrand)} (#${idx})`)
+                            .join(', ')
+                        : 'aucun'}
+                    </span>
+                  </div>
+                )}
+
+                {!settings.gamepad.enabled && gamepadInfo.connected && (
+                  <div className="rounded-md border border-amber-400/30 bg-amber-500/10 px-3 py-1.5 text-xs text-amber-200">
+                    La manette est détectée mais désactivée ci-dessous.
+                  </div>
+                )}
               </div>
 
               <div className="space-y-2.5">

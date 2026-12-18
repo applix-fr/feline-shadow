@@ -38,13 +38,31 @@ export const DEFAULT_GAMEPAD_SETTINGS: GamepadSettings = {
   autoHideTouch: true,
 };
 
+function isInsideIframe(): boolean {
+  if (typeof window === 'undefined') return false;
+  try {
+    return window.self !== window.top;
+  } catch {
+    return true;
+  }
+}
+
 export const DISCONNECTED_GAMEPAD_INFO: GamepadConnectionInfo = {
   connected: false,
+  status: 'waiting',
   id: '',
   name: '',
   brand: 'generic',
   index: null,
   supportsVibration: false,
+  mapping: '',
+  buttonCount: 0,
+  axisCount: 0,
+  inIframe: false,
+  secureContext: true,
+  apiSupported: true,
+  slotsChecked: 0,
+  errorMessage: null,
 };
 
 const LABELS_XBOX: Record<number, string> = {
@@ -142,7 +160,6 @@ export function detectGamepadBrand(id: string): GamepadBrand {
 
 export function cleanGamepadName(id: string): string {
   if (!id) return 'Manette sans nom';
-  // Strip noisy vendor/product parentheticals like "(STANDARD GAMEPAD Vendor: 054c Product: 0ce6)"
   const stripped = id
     .replace(/\s*\([^)]*Vendor:[^)]*\)/gi, '')
     .replace(/\s*\(STANDARD GAMEPAD\)/gi, '')
@@ -165,9 +182,6 @@ export function formatGamepadButton(index: number, brand: GamepadBrand): string 
   if (brand === 'nintendo') {
     return LABELS_NINTENDO[index] ?? `B${index}`;
   }
-  if (brand === 'xbox') {
-    return LABELS_XBOX[index] ?? `B${index}`;
-  }
   return LABELS_XBOX[index] ?? `B${index}`;
 }
 
@@ -175,46 +189,154 @@ export function gamepadBindingsMatch(a: GamepadBindings, b: GamepadBindings): bo
   return (Object.keys(b) as ControlAction[]).every((k) => a[k] === b[k]);
 }
 
-export function getActiveGamepad(): Gamepad | null {
-  if (typeof navigator === 'undefined' || typeof navigator.getGamepads !== 'function') {
-    return null;
-  }
+function checkPolicyBlocksGamepad(): boolean {
+  if (typeof document === 'undefined') return false;
   try {
-    const pads = navigator.getGamepads();
-    if (!pads) return null;
-    for (let i = 0; i < pads.length; i++) {
-      const pad = pads[i];
-      if (pad && pad.connected) {
-        return pad;
-      }
+    const doc = document as Document & {
+      permissionsPolicy?: { allowsFeature?: (feature: string) => boolean };
+      featurePolicy?: { allowsFeature?: (feature: string) => boolean };
+    };
+    const policy = doc.permissionsPolicy ?? doc.featurePolicy;
+    if (policy && typeof policy.allowsFeature === 'function') {
+      return !policy.allowsFeature('gamepad');
     }
-    return null;
   } catch {
-    return null;
+    // Ignore unsupported policy API
   }
+  return false;
+}
+
+export interface GamepadProbeResult {
+  pad: Gamepad | null;
+  info: GamepadConnectionInfo;
+}
+
+export function probeGamepads(): GamepadProbeResult {
+  const inIframe = isInsideIframe();
+  const secureContext = typeof window !== 'undefined' ? Boolean(window.isSecureContext) : true;
+  const apiSupported =
+    typeof navigator !== 'undefined' && typeof navigator.getGamepads === 'function';
+
+  if (!apiSupported) {
+    return {
+      pad: null,
+      info: {
+        ...DISCONNECTED_GAMEPAD_INFO,
+        status: !secureContext ? 'insecure_context' : 'unsupported',
+        inIframe,
+        secureContext,
+        apiSupported: false,
+        errorMessage: !secureContext
+          ? 'Contexte non sécurisé (HTTP) : ouvrez le jeu en HTTPS ou sur localhost.'
+          : 'API Gamepad non prise en charge par ce navigateur.',
+      },
+    };
+  }
+
+  if (checkPolicyBlocksGamepad()) {
+    return {
+      pad: null,
+      info: {
+        ...DISCONNECTED_GAMEPAD_INFO,
+        status: 'blocked_policy',
+        inIframe,
+        secureContext,
+        apiSupported: true,
+        errorMessage:
+          'L’accès aux manettes est bloqué par la politique de sécurité de ce cadre (aperçu intégré). Ouvrez le jeu dans un nouvel onglet plein écran.',
+      },
+    };
+  }
+
+  let pads: (Gamepad | null)[];
+  try {
+    pads = Array.from(navigator.getGamepads() ?? []);
+  } catch (err) {
+    const message = err instanceof Error ? err.message : String(err);
+    const isPolicyError =
+      /permission|policy|disallowed|security/i.test(message);
+    return {
+      pad: null,
+      info: {
+        ...DISCONNECTED_GAMEPAD_INFO,
+        status: isPolicyError ? 'blocked_policy' : 'unsupported',
+        inIframe,
+        secureContext,
+        apiSupported: true,
+        errorMessage: isPolicyError
+          ? 'L’accès aux manettes est bloqué par ce cadre (Permissions-Policy). Ouvrez l’application dans un nouvel onglet indépendant.'
+          : message,
+      },
+    };
+  }
+
+  let activePad: Gamepad | null = null;
+  for (let i = 0; i < pads.length; i++) {
+    const candidate = pads[i];
+    if (candidate && candidate.connected) {
+      activePad = candidate;
+      break;
+    }
+  }
+
+  if (!activePad) {
+    return {
+      pad: null,
+      info: {
+        ...DISCONNECTED_GAMEPAD_INFO,
+        status: 'waiting',
+        inIframe,
+        secureContext,
+        apiSupported: true,
+        slotsChecked: pads.length,
+        errorMessage: null,
+      },
+    };
+  }
+
+  const actuator = (
+    activePad as Gamepad & {
+      vibrationActuator?: {
+        playEffect?: (type: string, params: Record<string, number>) => Promise<unknown>;
+      };
+    }
+  ).vibrationActuator;
+
+  return {
+    pad: activePad,
+    info: {
+      connected: true,
+      status: 'connected',
+      id: activePad.id,
+      name: cleanGamepadName(activePad.id),
+      brand: detectGamepadBrand(activePad.id),
+      index: activePad.index,
+      supportsVibration: Boolean(actuator && typeof actuator.playEffect === 'function'),
+      mapping: activePad.mapping || 'non-standard',
+      buttonCount: activePad.buttons.length,
+      axisCount: activePad.axes.length,
+      inIframe,
+      secureContext,
+      apiSupported: true,
+      slotsChecked: pads.length,
+      errorMessage: null,
+    },
+  };
+}
+
+export function getActiveGamepad(): Gamepad | null {
+  return probeGamepads().pad;
 }
 
 export function getGamepadConnectionInfo(pad: Gamepad | null): GamepadConnectionInfo {
-  if (!pad || !pad.connected) return DISCONNECTED_GAMEPAD_INFO;
-  const actuator = (
-    pad as Gamepad & {
-      vibrationActuator?: { playEffect?: (type: string, params: Record<string, number>) => Promise<unknown> };
-    }
-  ).vibrationActuator;
-  return {
-    connected: true,
-    id: pad.id,
-    name: cleanGamepadName(pad.id),
-    brand: detectGamepadBrand(pad.id),
-    index: pad.index,
-    supportsVibration: Boolean(actuator && typeof actuator.playEffect === 'function'),
-  };
+  if (!pad || !pad.connected) return probeGamepads().info;
+  return probeGamepads().info;
 }
 
 export function isButtonPressed(pad: Gamepad, index: number): boolean {
   const btn = pad.buttons[index];
   if (!btn) return false;
-  return btn.pressed || btn.value > 0.55;
+  return btn.pressed || btn.value > 0.4;
 }
 
 export function rumbleGamepad(

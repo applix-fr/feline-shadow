@@ -245,13 +245,29 @@ export interface GamepadSettings {
   autoHideTouch: boolean;
 }
 
+export type GamepadStatus =
+  | 'connected'
+  | 'waiting'
+  | 'blocked_policy'
+  | 'insecure_context'
+  | 'unsupported';
+
 export interface GamepadConnectionInfo {
   connected: boolean;
+  status: GamepadStatus;
   id: string;
   name: string;
   brand: GamepadBrand;
   index: number | null;
   supportsVibration: boolean;
+  mapping: string;
+  buttonCount: number;
+  axisCount: number;
+  inIframe: boolean;
+  secureContext: boolean;
+  apiSupported: boolean;
+  slotsChecked: number;
+  errorMessage: string | null;
 }
 
 export interface GameSettings {
