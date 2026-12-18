@@ -1,0 +1,8 @@
+{
+  "name": "Ombre Féline",
+  "description": "Jeu de parkour urbain et de furtivité style Vector mettant en scène un chat noir agile sur les toits au crépuscule.",
+  "requestFramePermissions": [],
+  "majorCapabilities": [
+    "MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"
+  ]
+}
