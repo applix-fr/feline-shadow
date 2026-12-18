@@ -17,16 +17,24 @@ Parcourez **10 quartiers progressifs** mêlant toits crépusculaires, caves et c
 
 ---
 
-## Commandes
+## Commandes & Paramètres (PC et Mobile)
 
-| Action | Clavier | Mobile / Tactile |
+Toutes les commandes sont configurables depuis le bouton **Paramètres** (écran titre et menu Pause) et sauvegardées localement :
+
+| Action | Clavier par défaut (AZERTY) | Mobile / Tactile |
 | --- | --- | --- |
-| Courir / S'orienter sur un mur | `A` / `D`, `Q` / `D` ou `←` / `→` | Boutons `←` / `→` |
-| Sauter / Bond mural | `Espace`, `W` ou `↑` | Bouton `Saut` |
-| Se tapir / Conduits bas / Amortir la chute | `S`, `↓` ou `Shift` | Bouton `Tapir` |
-| Miauler / Pousser un objet proche | `E` | Bouton `Miaou/Pousser` |
+| Courir / S'orienter sur un mur | `Q` / `D` (ou `←` / `→`) | Boutons `←` / `→` (multi-touch) |
+| Sauter / Bond mural | `Espace` (ou `Z` / `↑`) | Bouton `Saut` |
+| Se tapir / Conduits bas / Amortir | `S` (ou `↓` / `Shift`) | Bouton `Tapir` (maintien ou bascule) |
+| Miauler / Pousser un objet proche | `E` | Bouton `Miaou / Pousser` |
 | Vision nocturne | `V` | Bouton `Vision` (en haut à droite) |
-| Pause / Reprendre | `Échap` ou `P` | Bouton `Pause` |
+| Pause / Reprendre | `Échap` (ou `P`) | Bouton `Pause` |
+
+### Options disponibles dans Paramètres
+
+- **Clavier PC** : préréglages rapides (**AZERTY**, **QWERTY**, **Flèches**), réattribution individuelle de chaque touche, activation/désactivation des flèches secondaires et mode de posture tapie (**Maintenir** ou **Basculer**).
+- **Mobile & Tactile** : affichage (**Automatique**, **Toujours**, **Désactivé**), disposition des pouces (**Standard** ou **Gaucher**), taille des boutons (**Compact**, **Normal**, **Grand**) et réglage d'opacité (`45 %` à `100 %`).
+- **Audio & Confort** : volume principal des effets sonores (`0–100 %`), secousses d'impact, affichage des indices dans le décor et rétablissement automatique sur les rebords.
 
 ---
 
@@ -108,17 +116,19 @@ npx cap sync
 
 ```text
 src/
-├── App.tsx                  # Coque plein écran, écran titre, sélecteur 10 parcours / Infini, HUD et modales
-├── index.css                # Styles globaux Tailwind v4 et polices
+├── App.tsx                  # Coque plein écran, écran titre, sélecteur 10 parcours / Infini, HUD tactile et modales
+├── index.css                # Styles globaux Tailwind v4, polices et verrouillage multi-touch
+├── components/
+│   └── SettingsModal.tsx    # Fenêtre Paramètres (clavier PC, mobile/tactile, audio et options)
 └── game/
-    ├── types.ts             # Types des entités, blocs modulaires, HUD et sauvegarde
+    ├── types.ts             # Types des entités, blocs modulaires, paramètres, HUD et sauvegarde
     ├── blocks.ts            # Bibliothèque des 14 blocs modulaires (toits, souterrains, transitions)
     ├── levels.ts            # Assemblage des 10 parcours + générateur du Mode Infini
-    ├── engine.ts            # Moteur physique 60 FPS, streaming infini, IA des gardes et collisions
+    ├── engine.ts            # Moteur physique 60 FPS, touches personnalisées, streaming infini et IA
     ├── catAnimation.ts      # Squelette du chat (IK 4 pattes + queue Verlet + silhouette vectorielle)
     ├── renderer.ts          # Rendu crépusculaire, parallaxe, caves, lasers et vision nocturne
-    ├── audio.ts             # Synthétiseur audio procédural (Web Audio API)
-    └── storage.ts           # Persistance locale des chronos, rangs Fantôme et records infinis
+    ├── audio.ts             # Synthétiseur audio procédural (Web Audio API + volume maître)
+    └── storage.ts           # Persistance locale des chronos, rangs Fantôme, records et paramètres
 ```
 
 ### Ajouter ou corriger un bloc de parcours

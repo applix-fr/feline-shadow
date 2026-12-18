@@ -1,15 +1,33 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
-import { Eye, Infinity as InfinityIcon, Pause, Play, RotateCcw, Volume2, VolumeX } from 'lucide-react';
+import {
+  Eye,
+  Infinity as InfinityIcon,
+  Pause,
+  Play,
+  RotateCcw,
+  Settings,
+  Volume2,
+  VolumeX,
+} from 'lucide-react';
+import { SettingsModal } from './components/SettingsModal';
 import { soundEngine } from './game/audio';
 import { GameEngine } from './game/engine';
 import { LEVELS } from './game/levels';
 import {
+  DEFAULT_SETTINGS,
   loadSaveData,
   persistSaveData,
+  PRESET_AZERTY,
   recordInfiniteRun,
   recordLevelCompletion,
 } from './game/storage';
-import { GameMode, GameScreenState, HudSnapshot, SaveData } from './game/types';
+import {
+  GameMode,
+  GameScreenState,
+  GameSettings,
+  HudSnapshot,
+  SaveData,
+} from './game/types';
 
 interface CompletionStats {
   levelId: number;
@@ -51,11 +69,18 @@ export default function App() {
   const [saveData, setSaveData] = useState<SaveData>(() => {
     const loaded = loadSaveData();
     soundEngine.setMuted(loaded.muted);
+    soundEngine.setVolume(loaded.settings.masterVolume);
     return loaded;
   });
   const [menuTab, setMenuTab] = useState<GameMode>('CAMPAIGN');
   const [selectedLevelId, setSelectedLevelId] = useState<number>(1);
   const [screen, setScreen] = useState<GameScreenState>('TITLE_MENU');
+  const [settingsOpen, setSettingsOpen] = useState(false);
+  const [isTouchCapable, setIsTouchCapable] = useState<boolean>(() => {
+    if (typeof window === 'undefined') return false;
+    const coarse = window.matchMedia?.('(pointer: coarse)').matches ?? false;
+    return coarse || window.innerWidth < 768 || navigator.maxTouchPoints > 0;
+  });
   const [completion, setCompletion] = useState<CompletionStats | null>(null);
   const [gameOverInfo, setGameOverInfo] = useState<GameOverInfo>({
     reason: 'Repéré sur les toits',
@@ -144,6 +169,7 @@ export default function App() {
     };
 
     syncSize();
+    engine.updateSettings(saveData.settings);
     engineRef.current = engine;
     engine.startLoop();
 
@@ -159,20 +185,45 @@ export default function App() {
     };
   }, [handlePauseToggle]);
 
+  // Keep engine & Web Audio synced whenever settings change
+  useEffect(() => {
+    soundEngine.setVolume(saveData.settings.masterVolume);
+    engineRef.current?.updateSettings(saveData.settings);
+  }, [saveData.settings]);
+
+  // Track responsive viewport / coarse pointer availability for Auto touch mode
+  useEffect(() => {
+    const checkTouch = () => {
+      const coarse = window.matchMedia?.('(pointer: coarse)').matches ?? false;
+      setIsTouchCapable(coarse || window.innerWidth < 768 || navigator.maxTouchPoints > 0);
+    };
+    checkTouch();
+    const mq = window.matchMedia?.('(pointer: coarse)');
+    mq?.addEventListener?.('change', checkTouch);
+    window.addEventListener('resize', checkTouch);
+    return () => {
+      mq?.removeEventListener?.('change', checkTouch);
+      window.removeEventListener('resize', checkTouch);
+    };
+  }, []);
+
   const startDistrict = useCallback((levelId: number) => {
     setSelectedLevelId(levelId);
     setCompletion(null);
+    setSettingsOpen(false);
     setScreen('PLAYING');
     engineRef.current?.startLevel(levelId);
   }, []);
 
   const startInfinite = useCallback(() => {
     setCompletion(null);
+    setSettingsOpen(false);
     setScreen('PLAYING');
     engineRef.current?.startInfiniteMode();
   }, []);
 
   const returnToTitle = useCallback(() => {
+    setSettingsOpen(false);
     setScreen('TITLE_MENU');
     engineRef.current?.setScreenState('TITLE_MENU');
   }, []);
@@ -187,9 +238,43 @@ export default function App() {
     });
   }, []);
 
-  // Enter / Space shortcut to start from Title Menu
+  const updateSettings = useCallback(
+    (updater: (prev: GameSettings) => GameSettings) => {
+      setSaveData((prev) => {
+        const nextSettings = updater(prev.settings);
+        const next = { ...prev, settings: nextSettings };
+        persistSaveData(next);
+        return next;
+      });
+    },
+    []
+  );
+
+  const resetSettings = useCallback(() => {
+    setSaveData((prev) => {
+      const next: SaveData = {
+        ...prev,
+        muted: false,
+        settings: {
+          ...DEFAULT_SETTINGS,
+          keyBindings: { ...PRESET_AZERTY },
+        },
+      };
+      soundEngine.setMuted(false);
+      soundEngine.setVolume(next.settings.masterVolume);
+      persistSaveData(next);
+      return next;
+    });
+  }, []);
+
+  const handleRebindingChange = useCallback((active: boolean) => {
+    engineRef.current?.setRebinding(active);
+  }, []);
+
+  // Enter / Space shortcut to start from Title Menu (disabled while Settings modal is open)
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
+      if (settingsOpen) return;
       if (screen === 'TITLE_MENU' && (e.code === 'Enter' || e.code === 'Space')) {
         e.preventDefault();
         if (menuTab === 'INFINITE') {
@@ -201,7 +286,7 @@ export default function App() {
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [screen, menuTab, selectedLevelId, startDistrict, startInfinite]);
+  }, [screen, settingsOpen, menuTab, selectedLevelId, startDistrict, startInfinite]);
 
   const stealthStatus =
     hud.maxGuardAlert >= 0.75
@@ -215,6 +300,46 @@ export default function App() {
             : { label: 'FURTIF', colorClass: 'text-[#f4f1ea]' };
 
   const currentLevel = LEVELS.find((l) => l.id === selectedLevelId) ?? LEVELS[0];
+  const { settings } = saveData;
+  const kb = settings.keyBindings;
+  const showTouchOverlay =
+    settings.touchControls === 'always' ||
+    (settings.touchControls === 'auto' && isTouchCapable);
+
+  const touchSquareClass =
+    settings.touchSize === 'compact'
+      ? 'h-12 w-12 text-base'
+      : settings.touchSize === 'large'
+        ? 'h-16 w-16 text-xl'
+        : 'h-14 w-14 text-lg';
+  const touchWideClass =
+    settings.touchSize === 'compact'
+      ? 'h-12 px-3 text-xs'
+      : settings.touchSize === 'large'
+        ? 'h-16 px-5 text-sm'
+        : 'h-14 px-4 text-xs';
+
+  const makeTouchHoldHandlers = (control: 'left' | 'right' | 'crouch' | 'jump') => ({
+    onPointerDown: (e: React.PointerEvent<HTMLButtonElement>) => {
+      e.preventDefault();
+      try {
+        e.currentTarget.setPointerCapture(e.pointerId);
+      } catch {
+        // Ignore if pointer capture is unsupported
+      }
+      engineRef.current?.setTouchControl(control, true);
+    },
+    onPointerUp: (e: React.PointerEvent<HTMLButtonElement>) => {
+      e.preventDefault();
+      engineRef.current?.setTouchControl(control, false);
+    },
+    onPointerCancel: () => {
+      engineRef.current?.setTouchControl(control, false);
+    },
+    onLostPointerCapture: () => {
+      engineRef.current?.setTouchControl(control, false);
+    },
+  });
 
   return (
     <div
@@ -230,9 +355,18 @@ export default function App() {
 
       {/* TITLE SCREEN OVERLAY */}
       {screen === 'TITLE_MENU' && (
-        <div className="absolute inset-0 flex flex-col justify-between p-6 md:p-10 pointer-events-none">
-          {/* Top-right mute affordance */}
-          <div className="flex justify-end pointer-events-auto">
+        <div className="absolute inset-0 flex flex-col justify-between p-5 md:p-10 pointer-events-none">
+          {/* Top-right Settings & Mute affordances */}
+          <div className="flex justify-end gap-2 pointer-events-auto">
+            <button
+              type="button"
+              onClick={() => setSettingsOpen(true)}
+              aria-label="Ouvrir les paramètres"
+              className="flex h-11 items-center gap-2 rounded-lg border border-amber-500/25 bg-[#0a0a0e]/75 px-3.5 text-xs font-semibold text-[#f4f1ea] transition-colors hover:border-amber-400 hover:text-amber-300 focus-visible:outline-2 focus-visible:outline-amber-400"
+            >
+              <Settings className="h-4 w-4" />
+              <span className="hidden sm:inline">Paramètres</span>
+            </button>
             <button
               type="button"
               onClick={toggleMute}
@@ -404,7 +538,10 @@ export default function App() {
 
           {/* Single Flat Control-Hint Line */}
           <div className="text-xs text-[#f4f1ea]/75 tracking-wide">
-            A / D Déplacer · Espace / W Sauter &amp; Bond mural · S / Shift Conduits &amp; Amorti · E Miauler / Pousser · V Vision nocturne · Échap Pause
+            {showTouchOverlay
+              ? 'Tactile activé (multi-touch) · Réglable dans Paramètres · '
+              : ''}
+            {kb.left.label} / {kb.right.label} Déplacer · {kb.jump.label} Saut &amp; Bond mural · {kb.crouch.label} Conduits &amp; Amorti · {kb.action.label} Miauler / Pousser · {kb.nightVision.label} Vision · {kb.pause.label} Pause
           </div>
         </div>
       )}
@@ -459,7 +596,7 @@ export default function App() {
               {/* Night Vision Energy */}
               <div className="flex items-center gap-2 text-xs">
                 <span className={hud.nightVision ? 'text-emerald-300 font-semibold' : 'text-[#f4f1ea]/75'}>
-                  Vision [V]
+                  Vision [{kb.nightVision.label}]
                 </span>
                 <div className="h-1.5 w-14 overflow-hidden rounded-sm bg-white/15">
                   <div
@@ -479,7 +616,9 @@ export default function App() {
                   hud.meowCooldown <= 0 ? 'text-amber-300' : 'text-white/40'
                 }`}
               >
-                {hud.meowCooldown <= 0 ? 'Miaou [E] Prêt' : `Miaou ${hud.meowCooldown.toFixed(1)}s`}
+                {hud.meowCooldown <= 0
+                  ? `Miaou [${kb.action.label}] Prêt`
+                  : `Miaou ${hud.meowCooldown.toFixed(1)}s`}
               </span>
 
               {hud.collectiblesFound > 0 && (
@@ -529,39 +668,51 @@ export default function App() {
             </div>
           </div>
 
-          {/* Bottom Context Prompt & Mobile Touch Controls */}
-          <div className="flex items-end justify-between gap-4">
-            <div className="pointer-events-auto flex md:hidden items-center gap-2">
-              <button
-                type="button"
-                onPointerDown={() => engineRef.current?.setTouchControl('left', true)}
-                onPointerUp={() => engineRef.current?.setTouchControl('left', false)}
-                onPointerLeave={() => engineRef.current?.setTouchControl('left', false)}
-                className="h-12 w-12 rounded-lg border border-amber-500/30 bg-[#0a0a0e]/80 text-base font-bold"
+          {/* Bottom Context Prompt & Configurable Multi-Touch Mobile Controls */}
+          <div
+            className={`flex items-end justify-between gap-3 ${
+              settings.touchLayout === 'lefty' ? 'flex-row-reverse' : 'flex-row'
+            }`}
+          >
+            {showTouchOverlay ? (
+              <div
+                className="touch-pad pointer-events-auto flex items-center gap-2"
+                style={{ opacity: settings.touchOpacity }}
               >
-                ←
-              </button>
-              <button
-                type="button"
-                onPointerDown={() => engineRef.current?.setTouchControl('right', true)}
-                onPointerUp={() => engineRef.current?.setTouchControl('right', false)}
-                onPointerLeave={() => engineRef.current?.setTouchControl('right', false)}
-                className="h-12 w-12 rounded-lg border border-amber-500/30 bg-[#0a0a0e]/80 text-base font-bold"
-              >
-                →
-              </button>
-              <button
-                type="button"
-                onPointerDown={() => engineRef.current?.setTouchControl('crouch', true)}
-                onPointerUp={() => engineRef.current?.setTouchControl('crouch', false)}
-                onPointerLeave={() => engineRef.current?.setTouchControl('crouch', false)}
-                className="h-12 px-3 rounded-lg border border-amber-500/30 bg-[#0a0a0e]/80 text-xs font-semibold"
-              >
-                Tapir
-              </button>
-            </div>
+                <button
+                  type="button"
+                  aria-label="Aller à gauche"
+                  {...makeTouchHoldHandlers('left')}
+                  className={`${touchSquareClass} flex items-center justify-center rounded-xl border border-amber-500/35 bg-[#0a0a0e]/85 font-bold text-[#f4f1ea] active:scale-95 active:border-amber-400`}
+                >
+                  ←
+                </button>
+                <button
+                  type="button"
+                  aria-label="Aller à droite"
+                  {...makeTouchHoldHandlers('right')}
+                  className={`${touchSquareClass} flex items-center justify-center rounded-xl border border-amber-500/35 bg-[#0a0a0e]/85 font-bold text-[#f4f1ea] active:scale-95 active:border-amber-400`}
+                >
+                  →
+                </button>
+                <button
+                  type="button"
+                  aria-label="Se tapir ou amortir"
+                  {...makeTouchHoldHandlers('crouch')}
+                  className={`${touchWideClass} flex items-center justify-center rounded-xl border font-semibold transition-colors active:scale-95 ${
+                    hud.crouching
+                      ? 'border-emerald-400 bg-emerald-950/90 text-emerald-200'
+                      : 'border-amber-500/35 bg-[#0a0a0e]/85 text-[#f4f1ea]'
+                  }`}
+                >
+                  Tapir
+                </button>
+              </div>
+            ) : (
+              <div />
+            )}
 
-            <div className="mx-auto">
+            <div className="mx-auto text-center">
               {hud.contextHint && (
                 <div className="rounded-lg border border-amber-400/50 bg-[#0a0a0e]/85 px-4 py-1.5 text-xs font-semibold text-amber-300">
                   {hud.contextHint}
@@ -569,24 +720,38 @@ export default function App() {
               )}
             </div>
 
-            <div className="pointer-events-auto flex md:hidden items-center gap-2">
-              <button
-                type="button"
-                onClick={() => engineRef.current?.triggerAction()}
-                className="h-12 px-3 rounded-lg border border-amber-500/30 bg-[#0a0a0e]/80 text-xs font-semibold text-amber-300"
+            {showTouchOverlay ? (
+              <div
+                className="touch-pad pointer-events-auto flex items-center gap-2"
+                style={{ opacity: settings.touchOpacity }}
               >
-                Miaou/Pousser
-              </button>
-              <button
-                type="button"
-                onPointerDown={() => engineRef.current?.setTouchControl('jump', true)}
-                onPointerUp={() => engineRef.current?.setTouchControl('jump', false)}
-                onPointerLeave={() => engineRef.current?.setTouchControl('jump', false)}
-                className="h-12 px-4 rounded-lg bg-amber-500 text-xs font-bold text-[#0a0a0e]"
-              >
-                Saut
-              </button>
-            </div>
+                <button
+                  type="button"
+                  aria-label="Miauler ou pousser un objet"
+                  onPointerDown={(e) => {
+                    e.preventDefault();
+                    engineRef.current?.triggerAction();
+                  }}
+                  className={`${touchWideClass} flex items-center justify-center rounded-xl border font-semibold active:scale-95 ${
+                    hud.meowCooldown <= 0
+                      ? 'border-amber-500/40 bg-[#0a0a0e]/85 text-amber-300'
+                      : 'border-white/15 bg-[#0a0a0e]/70 text-white/45'
+                  }`}
+                >
+                  Miaou / Pousser
+                </button>
+                <button
+                  type="button"
+                  aria-label="Sauter ou bond mural"
+                  {...makeTouchHoldHandlers('jump')}
+                  className={`${touchWideClass} flex items-center justify-center rounded-xl bg-amber-500 font-bold text-[#0a0a0e] active:scale-95 active:bg-amber-400`}
+                >
+                  Saut
+                </button>
+              </div>
+            ) : (
+              <div />
+            )}
           </div>
         </div>
       )}
@@ -612,6 +777,14 @@ export default function App() {
               >
                 <Play className="h-4 w-4 fill-current" />
                 <span>Reprendre</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => setSettingsOpen(true)}
+                className="flex h-11 items-center justify-center gap-2 rounded-lg border border-white/15 bg-white/5 px-4 text-sm font-medium text-[#f4f1ea] hover:border-amber-400/50"
+              >
+                <Settings className="h-4 w-4" />
+                <span>Paramètres</span>
               </button>
               <button
                 type="button"
@@ -772,6 +945,17 @@ export default function App() {
           </div>
         </div>
       )}
+      {/* SETTINGS MODAL */}
+      <SettingsModal
+        open={settingsOpen}
+        onClose={() => setSettingsOpen(false)}
+        settings={settings}
+        muted={saveData.muted}
+        onUpdateSettings={updateSettings}
+        onToggleMute={toggleMute}
+        onResetSettings={resetSettings}
+        onRebindingChange={handleRebindingChange}
+      />
     </div>
   );
 }

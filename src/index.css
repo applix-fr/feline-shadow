@@ -15,8 +15,17 @@
     margin: 0;
     padding: 0;
     overflow: hidden;
+    overscroll-behavior: none;
     background-color: #0a0a0e;
     font-family: var(--font-sans);
+    -webkit-tap-highlight-color: transparent;
+  }
+
+  canvas,
+  .touch-pad {
+    touch-action: none;
+    user-select: none;
+    -webkit-user-select: none;
   }
 }
 

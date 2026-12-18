@@ -42,6 +42,7 @@ export interface RenderState {
   particles: Particle[];
   isTitleScreen: boolean;
   nearbyPropId: string | null;
+  showHints: boolean;
 }
 
 interface BuildingLayer {
@@ -513,7 +514,7 @@ export function renderGameFrame(
   }
 
   // World Hints (subtle editorial vector inscriptions in the dusk sky)
-  if (!state.isTitleScreen) {
+  if (!state.isTitleScreen && state.showHints) {
     ctx.save();
     ctx.font = '500 13px "DM Sans", sans-serif';
     ctx.textAlign = 'center';

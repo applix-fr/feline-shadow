@@ -8,11 +8,14 @@ import {
   pickNextInfiniteBlock,
 } from './levels';
 import { renderGameFrame } from './renderer';
+import { DEFAULT_SETTINGS } from './storage';
 import {
   CatMotorState,
   Collectible,
+  ControlAction,
   GameMode,
   GameScreenState,
+  GameSettings,
   Guard,
   HudSnapshot,
   LaserHazard,
@@ -126,9 +129,15 @@ export class GameEngine {
   private shakeIntensity = 0;
   private hudSyncTimer = 0;
 
-  // Input state
+  // Input & settings state
+  private settings: GameSettings = {
+    ...DEFAULT_SETTINGS,
+    keyBindings: { ...DEFAULT_SETTINGS.keyBindings },
+  };
   private keysHeld = new Set<string>();
   private touchHeld = { left: false, right: false, crouch: false, jump: false };
+  private crouchToggled = false;
+  private isRebinding = false;
   private jumpJustPressed = false;
   private actionJustPressed = false;
 
@@ -162,7 +171,41 @@ export class GameEngine {
     this.bindEvents();
   }
 
+  private static readonly SECONDARY_KEYS: Record<ControlAction, string[]> = {
+    left: ['ArrowLeft', 'KeyA', 'KeyQ'],
+    right: ['ArrowRight', 'KeyD'],
+    jump: ['ArrowUp', 'Space', 'KeyW'],
+    crouch: ['ArrowDown', 'KeyS', 'ShiftLeft', 'ShiftRight'],
+    action: [],
+    nightVision: [],
+    pause: ['Escape', 'KeyP'],
+  };
+
+  private isCodeExplicitlyBound(code: string): boolean {
+    const bindings = this.settings.keyBindings;
+    for (const key of Object.keys(bindings) as ControlAction[]) {
+      if (bindings[key].code === code) return true;
+    }
+    return false;
+  }
+
+  private matchesAction(code: string, action: ControlAction): boolean {
+    if (this.settings.keyBindings[action].code === code) return true;
+    if (!this.settings.allowArrowKeys) return false;
+    if (this.isCodeExplicitlyBound(code)) return false;
+    return GameEngine.SECONDARY_KEYS[action].includes(code);
+  }
+
+  private isActionHeld(action: ControlAction): boolean {
+    for (const code of this.keysHeld) {
+      if (this.matchesAction(code, action)) return true;
+    }
+    return false;
+  }
+
   private handleKeyDown = (e: KeyboardEvent) => {
+    if (this.isRebinding) return;
+
     if (
       ['Space', 'ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight'].includes(e.code)
     ) {
@@ -173,7 +216,7 @@ export class GameEngine {
     soundEngine.unlock();
     this.keysHeld.add(e.code);
 
-    if (e.code === 'Escape' || e.code === 'KeyP') {
+    if (this.matchesAction(e.code, 'pause')) {
       if (this.screenState === 'PLAYING' || this.screenState === 'PAUSED') {
         this.callbacks.onPauseRequested();
       }
@@ -182,25 +225,30 @@ export class GameEngine {
 
     if (this.screenState !== 'PLAYING') return;
 
-    if (e.code === 'Space' || e.code === 'KeyW' || e.code === 'ArrowUp') {
+    if (this.matchesAction(e.code, 'jump')) {
       this.jumpJustPressed = true;
       this.jumpBuffer = 0.125;
     }
 
-    if (e.code === 'KeyE') {
+    if (this.matchesAction(e.code, 'crouch') && this.settings.crouchMode === 'toggle') {
+      this.crouchToggled = !this.crouchToggled;
+    }
+
+    if (this.matchesAction(e.code, 'action')) {
       this.actionJustPressed = true;
     }
 
-    if (e.code === 'KeyV') {
+    if (this.matchesAction(e.code, 'nightVision')) {
       this.toggleNightVision();
     }
   };
 
   private handleKeyUp = (e: KeyboardEvent) => {
     this.keysHeld.delete(e.code);
+    if (this.isRebinding) return;
     // Variable jump height cut
     if (
-      (e.code === 'Space' || e.code === 'KeyW' || e.code === 'ArrowUp') &&
+      this.matchesAction(e.code, 'jump') &&
       this.catVy < -180 &&
       this.screenState === 'PLAYING'
     ) {
@@ -278,6 +326,27 @@ export class GameEngine {
     this.emitHud();
   }
 
+  public updateSettings(next: GameSettings) {
+    this.settings = {
+      ...next,
+      keyBindings: { ...next.keyBindings },
+    };
+    soundEngine.setVolume(next.masterVolume);
+    if (next.crouchMode === 'hold') {
+      this.crouchToggled = false;
+    }
+    if (this.screenState === 'PLAYING') {
+      this.emitHud();
+    }
+  }
+
+  public setRebinding(active: boolean) {
+    this.isRebinding = active;
+    if (active) {
+      this.keysHeld.clear();
+    }
+  }
+
   public setTouchControl(control: 'left' | 'right' | 'crouch' | 'jump', pressed: boolean) {
     soundEngine.unlock();
     const prev = this.touchHeld[control];
@@ -287,6 +356,8 @@ export class GameEngine {
       this.jumpBuffer = 0.125;
     } else if (control === 'jump' && !pressed && prev && this.catVy < -180) {
       this.catVy *= 0.54;
+    } else if (control === 'crouch' && pressed && !prev && this.settings.crouchMode === 'toggle') {
+      this.crouchToggled = !this.crouchToggled;
     }
   }
 
@@ -336,6 +407,7 @@ export class GameEngine {
     this.catFacing = 1;
     this.grounded = true;
     this.crouching = false;
+    this.crouchToggled = false;
     this.inShadow = false;
     this.inUnderground = false;
     this.motor = 'IDLE';
@@ -492,35 +564,24 @@ export class GameEngine {
   }
 
   private triggerShake(intensity: number, duration: number) {
+    if (!this.settings.screenShake) return;
     this.shakeIntensity = Math.max(this.shakeIntensity, intensity);
     this.shakeTimer = Math.max(this.shakeTimer, duration);
   }
 
   private isHeldLeft() {
-    return (
-      this.keysHeld.has('KeyA') ||
-      this.keysHeld.has('KeyQ') || // AZERTY support!
-      this.keysHeld.has('ArrowLeft') ||
-      this.touchHeld.left
-    );
+    return this.isActionHeld('left') || this.touchHeld.left;
   }
 
   private isHeldRight() {
-    return (
-      this.keysHeld.has('KeyD') ||
-      this.keysHeld.has('ArrowRight') ||
-      this.touchHeld.right
-    );
+    return this.isActionHeld('right') || this.touchHeld.right;
   }
 
   private isHeldCrouch() {
-    return (
-      this.keysHeld.has('KeyS') ||
-      this.keysHeld.has('ArrowDown') ||
-      this.keysHeld.has('ShiftLeft') ||
-      this.keysHeld.has('ShiftRight') ||
-      this.touchHeld.crouch
-    );
+    if (this.settings.crouchMode === 'toggle') {
+      return this.crouchToggled;
+    }
+    return this.isActionHeld('crouch') || this.touchHeld.crouch;
   }
 
   private step(dt: number) {
@@ -852,7 +913,7 @@ export class GameEngine {
         this.catY - catH < p.y + p.h
       ) {
         // Check Ledge Vault / Mantle when near top corner of platform!
-        if (!this.grounded && this.catY - p.y <= 30 && this.catVy > -260) {
+        if (this.settings.autoMantle && !this.grounded && this.catY - p.y <= 30 && this.catVy > -260) {
           this.catY = p.y;
           this.catVy = 0;
           this.grounded = true;
@@ -1338,6 +1399,7 @@ export class GameEngine {
       this.catY = this.lastSafeY;
       this.catVx = 0;
       this.catVy = 0;
+      this.crouchToggled = false;
       resetCatRig(this.rig, this.catX, this.catY);
     } else {
       // Agile feline recoil leap away from threat
@@ -1434,10 +1496,13 @@ export class GameEngine {
     const nearProp = this.getNearbyProp();
     let contextHint: string | null = null;
     if (nearProp) {
+      const actLabel = this.settings.keyBindings.action.label;
       contextHint =
-        nearProp.kind === 'pot' ? 'E : Pousser le pot' : 'E : Renverser la bouteille';
+        nearProp.kind === 'pot'
+          ? `${actLabel} : Pousser le pot`
+          : `${actLabel} : Renverser la bouteille`;
     } else if (this.onWallDir !== 0 && !this.grounded) {
-      contextHint = 'Espace : Bond mural';
+      contextHint = `${this.settings.keyBindings.jump.label} : Bond mural`;
     }
 
     this.inUnderground = this.level.undergroundZones.some(
@@ -1525,6 +1590,7 @@ export class GameEngine {
       particles: this.particles,
       isTitleScreen: this.screenState === 'TITLE_MENU',
       nearbyPropId: nearProp?.id ?? null,
+      showHints: this.settings.showHints,
     });
   }
 }

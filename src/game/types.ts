@@ -211,6 +211,36 @@ export interface HudSnapshot {
   blocksCleared: number;
 }
 
+export type ControlAction =
+  | 'left'
+  | 'right'
+  | 'jump'
+  | 'crouch'
+  | 'action'
+  | 'nightVision'
+  | 'pause';
+
+export interface KeyBinding {
+  code: string;
+  label: string;
+}
+
+export type KeyBindings = Record<ControlAction, KeyBinding>;
+
+export interface GameSettings {
+  keyBindings: KeyBindings;
+  allowArrowKeys: boolean;
+  crouchMode: 'hold' | 'toggle';
+  touchControls: 'auto' | 'always' | 'off';
+  touchLayout: 'standard' | 'lefty';
+  touchSize: 'compact' | 'normal' | 'large';
+  touchOpacity: number; // 0.45 .. 1
+  masterVolume: number; // 0 .. 1
+  screenShake: boolean;
+  showHints: boolean;
+  autoMantle: boolean;
+}
+
 export interface LevelRecord {
   bestTime: number | null;
   bestScore: number;
@@ -223,4 +253,5 @@ export interface SaveData {
   bestInfiniteMeters: number;
   bestInfiniteBlocks: number;
   muted: boolean;
+  settings: GameSettings;
 }

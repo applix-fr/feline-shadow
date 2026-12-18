@@ -1,6 +1,50 @@
-import { SaveData } from './types';
+import { GameSettings, KeyBindings, SaveData } from './types';
 
 const STORAGE_KEY = 'ombre_feline_save_v2';
+
+export const PRESET_AZERTY: KeyBindings = {
+  left: { code: 'KeyA', label: 'Q' },
+  right: { code: 'KeyD', label: 'D' },
+  jump: { code: 'Space', label: 'Espace' },
+  crouch: { code: 'KeyS', label: 'S' },
+  action: { code: 'KeyE', label: 'E' },
+  nightVision: { code: 'KeyV', label: 'V' },
+  pause: { code: 'Escape', label: 'Échap' },
+};
+
+export const PRESET_QWERTY: KeyBindings = {
+  left: { code: 'KeyA', label: 'A' },
+  right: { code: 'KeyD', label: 'D' },
+  jump: { code: 'Space', label: 'Espace' },
+  crouch: { code: 'KeyS', label: 'S' },
+  action: { code: 'KeyE', label: 'E' },
+  nightVision: { code: 'KeyV', label: 'V' },
+  pause: { code: 'Escape', label: 'Échap' },
+};
+
+export const PRESET_ARROWS: KeyBindings = {
+  left: { code: 'ArrowLeft', label: '←' },
+  right: { code: 'ArrowRight', label: '→' },
+  jump: { code: 'ArrowUp', label: '↑' },
+  crouch: { code: 'ArrowDown', label: '↓' },
+  action: { code: 'Space', label: 'Espace' },
+  nightVision: { code: 'KeyV', label: 'V' },
+  pause: { code: 'Escape', label: 'Échap' },
+};
+
+export const DEFAULT_SETTINGS: GameSettings = {
+  keyBindings: { ...PRESET_AZERTY },
+  allowArrowKeys: true,
+  crouchMode: 'hold',
+  touchControls: 'auto',
+  touchLayout: 'standard',
+  touchSize: 'normal',
+  touchOpacity: 0.85,
+  masterVolume: 0.8,
+  screenShake: true,
+  showHints: true,
+  autoMantle: true,
+};
 
 const DEFAULT_SAVE: SaveData = {
   unlockedLevel: 1,
@@ -8,22 +52,50 @@ const DEFAULT_SAVE: SaveData = {
   bestInfiniteMeters: 0,
   bestInfiniteBlocks: 0,
   muted: false,
+  settings: { ...DEFAULT_SETTINGS, keyBindings: { ...PRESET_AZERTY } },
 };
 
 export function loadSaveData(): SaveData {
   try {
     const raw = localStorage.getItem(STORAGE_KEY) || localStorage.getItem('ombre_feline_save_v1');
-    if (!raw) return { ...DEFAULT_SAVE, records: {} };
+    if (!raw) {
+      return {
+        ...DEFAULT_SAVE,
+        records: {},
+        settings: { ...DEFAULT_SETTINGS, keyBindings: { ...PRESET_AZERTY } },
+      };
+    }
     const parsed = JSON.parse(raw) as Partial<SaveData>;
+    const rawSettings = parsed.settings ?? ({} as Partial<GameSettings>);
     return {
       unlockedLevel: Math.max(1, Math.min(10, parsed.unlockedLevel ?? 1)),
       records: parsed.records ?? {},
       bestInfiniteMeters: parsed.bestInfiniteMeters ?? 0,
       bestInfiniteBlocks: parsed.bestInfiniteBlocks ?? 0,
       muted: Boolean(parsed.muted),
+      settings: {
+        keyBindings: {
+          ...PRESET_AZERTY,
+          ...(rawSettings.keyBindings ?? {}),
+        },
+        allowArrowKeys: rawSettings.allowArrowKeys ?? DEFAULT_SETTINGS.allowArrowKeys,
+        crouchMode: rawSettings.crouchMode ?? DEFAULT_SETTINGS.crouchMode,
+        touchControls: rawSettings.touchControls ?? DEFAULT_SETTINGS.touchControls,
+        touchLayout: rawSettings.touchLayout ?? DEFAULT_SETTINGS.touchLayout,
+        touchSize: rawSettings.touchSize ?? DEFAULT_SETTINGS.touchSize,
+        touchOpacity: Math.max(0.4, Math.min(1, rawSettings.touchOpacity ?? DEFAULT_SETTINGS.touchOpacity)),
+        masterVolume: Math.max(0, Math.min(1, rawSettings.masterVolume ?? DEFAULT_SETTINGS.masterVolume)),
+        screenShake: rawSettings.screenShake ?? DEFAULT_SETTINGS.screenShake,
+        showHints: rawSettings.showHints ?? DEFAULT_SETTINGS.showHints,
+        autoMantle: rawSettings.autoMantle ?? DEFAULT_SETTINGS.autoMantle,
+      },
     };
   } catch {
-    return { ...DEFAULT_SAVE, records: {} };
+    return {
+      ...DEFAULT_SAVE,
+      records: {},
+      settings: { ...DEFAULT_SETTINGS, keyBindings: { ...PRESET_AZERTY } },
+    };
   }
 }
 
